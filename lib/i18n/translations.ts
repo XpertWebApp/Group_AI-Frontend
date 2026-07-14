@@ -328,6 +328,37 @@ export const translations = {
       cannotChangeClosedOffer: 'Cannot change on a closed offer',
       totalPurchase: 'Total Purchase',
       totalSell: 'Total Sell',
+      // ── Show Calculation panel on the Added Hotels cards (staff-only) ──
+      // Same visual language as the search-page calc panel (t.addHotel.calc*)
+      // but the copy is proposal-editor-scoped: derivation trail is
+      // computed from stored net + user-editable markup/sell (not a BE
+      // snapshot yet — see message to Neha), so the panel also has to
+      // explain when a "sell ≠ ceil" difference is a manual override
+      // rather than a psychology adjustment. Also carries the aggregate
+      // total-margin section that used to live in MarginToggle.
+      calcShow: 'Show calculation',
+      calcHide: 'Hide calculation',
+      calcTitle: 'How this was calculated',
+      calcStaffOnlyBanner: 'STAFF VIEW — NOT SHOWN TO CUSTOMER',
+      calcFormula: 'Formula: Net × (1 + Markup%) → round up → psychology',
+      calcColRoomType: 'Room type',
+      calcColNet: 'Net',
+      calcColRaw: '×(1+markup%)',
+      calcColCeil: 'Ceil',
+      calcColSell: 'Sell',
+      calcColMarginPerNight: 'Margin/rm/night',
+      calcTotalSell: 'Total sell',
+      calcTotalMargin: 'Total margin',
+      calcRoomNightsBreakdown: '{rooms} rooms × {nights} nights',
+      // Row-level psychology adjustment note ({from}=ceil, {to}=sell, {delta}=|ceil-sell|).
+      calcPsychNote: '€{from} − €{delta} = €{to} (round-number adjustment)',
+      // Row-level manual-override note — fires when sell differs from ceil AND the delta
+      // doesn't match a valid psychology rule (i.e. staff typed a custom sell).
+      calcManualOverride: 'Sell price manually adjusted from €{ceil} to €{sell}',
+      // Footnote — extends the search-page explainer with the manual-override case,
+      // which only applies on the editor surface.
+      calcExplainer: 'Psychology rounds €200 → €198, €195 → €194. When neither rule fires and sell ≠ ceil, the sell price was manually adjusted.',
+      calcToggleAria: 'Toggle calculation trail',
       marginEur: 'Margin EUR',
       marginPct: 'Margin %',
       previewPdf: 'Preview PDF',
@@ -675,6 +706,44 @@ export const translations = {
       roomType: 'Room Type',
       rooms: 'Rooms',
       perNight: 'Per Night',
+      // ── Per-type sell price table + Show Calculation panel (staff-only) ──
+      // Per handover `public/icons/backendguide.md` §3 + §4. Replaces the
+      // single hotel-level sell display with a per-room-type NET/MARKUP/SELL
+      // table + a collapsible calculation trail that shows the exact math
+      // (net × (1+markup) → ceil → psychology → sell) per row.
+      priceTableNet: 'Net €',
+      priceTableMarkup: 'Markup',
+      // Renamed from 'Sell €' — staff explicitly asked for the per-night
+      // suffix so there's no ambiguity between per-night and total.
+      priceTableSell: 'Sell € / night',
+      priceTableRooms: 'Rooms',
+      priceTableRoomType: 'Room Type',
+      // Trip length + row-level total (sell × rooms × nights). Amount
+      // is the "trip cost for this room type" figure — the number
+      // staff want when comparing whether a hotel fits the budget
+      // without opening the offer detail.
+      priceTableNights: 'Nights',
+      priceTableAmount: 'Amount €',
+      calcShow: 'Show calculation',
+      calcHide: 'Hide calculation',
+      calcTitle: 'How this was calculated',
+      // Formula label — arrow separators mirror the doc's ASCII sketch
+      // (§3.3). Kept short so it fits inline above the trail table.
+      calcFormula: 'Formula: Net × (1 + Markup%) → round up → psychology',
+      // Column headers on the trail table inside the panel.
+      calcColRoomType: 'Room type',
+      calcColNet: 'Net',
+      calcColRaw: '×(1+markup%)',
+      calcColCeil: 'Ceil',
+      calcColSell: 'Sell',
+      // Row-level psychology adjustment note ({from}=ceil, {to}=sell, {delta}=|psychAdjustment|).
+      calcPsychNote: '€{from} − €{delta} = €{to} (round-number adjustment)',
+      // Footnote at the bottom of the calc panel explaining the psychology rule in plain English.
+      calcPsychExplainer: 'Psychology rounds €200 → €198, €195 → €194. When neither triggers, sell = ceil.',
+      // Fallback for legacy cached rows that don't carry sellCalculation.
+      calcLegacyFallback: 'Legacy pricing — refresh search for per-type breakdown.',
+      // Aria label for the collapse button.
+      calcToggleAria: 'Toggle calculation trail',
       cancelBefore: 'Cancel before',
       viewDetails: 'View Details',
       hotelDetails: 'Hotel Details',
@@ -1682,6 +1751,24 @@ export const translations = {
       cannotChangeClosedOffer: 'Bei geschlossenem Angebot nicht änderbar',
       totalPurchase: 'Gesamteinkauf',
       totalSell: 'Gesamtverkauf',
+      calcShow: 'Berechnung anzeigen',
+      calcHide: 'Berechnung ausblenden',
+      calcTitle: 'So wurde dies berechnet',
+      calcStaffOnlyBanner: 'MITARBEITERANSICHT — WIRD DEM KUNDEN NICHT GEZEIGT',
+      calcFormula: 'Formel: Netto × (1 + Marge%) → aufrunden → Psychologie',
+      calcColRoomType: 'Zimmertyp',
+      calcColNet: 'Netto',
+      calcColRaw: '×(1+Marge%)',
+      calcColCeil: 'Aufgerundet',
+      calcColSell: 'Verkauf',
+      calcColMarginPerNight: 'Marge/Zi/Nacht',
+      calcTotalSell: 'Gesamtverkauf',
+      calcTotalMargin: 'Gesamtmarge',
+      calcRoomNightsBreakdown: '{rooms} Zimmer × {nights} Nächte',
+      calcPsychNote: '€{from} − €{delta} = €{to} (Rundungsanpassung)',
+      calcManualOverride: 'Verkaufspreis manuell von €{ceil} auf €{sell} angepasst',
+      calcExplainer: 'Die Psychologie rundet €200 → €198, €195 → €194 ab. Wenn keine dieser Regeln greift und Verkauf ≠ aufgerundet, wurde der Verkaufspreis manuell angepasst.',
+      calcToggleAria: 'Berechnungspanel umschalten',
       marginEur: 'Marge EUR',
       marginPct: 'Marge %',
       previewPdf: 'PDF-Vorschau',
@@ -2016,6 +2103,26 @@ export const translations = {
       roomType: 'Zimmertyp',
       rooms: 'Zimmer',
       perNight: 'Pro Nacht',
+      priceTableNet: 'Netto €',
+      priceTableMarkup: 'Marge',
+      priceTableSell: 'Verkauf € / Nacht',
+      priceTableRooms: 'Zimmer',
+      priceTableNights: 'Nächte',
+      priceTableAmount: 'Betrag €',
+      priceTableRoomType: 'Zimmertyp',
+      calcShow: 'Berechnung anzeigen',
+      calcHide: 'Berechnung ausblenden',
+      calcTitle: 'So wurde dies berechnet',
+      calcFormula: 'Formel: Netto × (1 + Marge%) → aufrunden → Psychologie',
+      calcColRoomType: 'Zimmertyp',
+      calcColNet: 'Netto',
+      calcColRaw: '×(1+Marge%)',
+      calcColCeil: 'Aufgerundet',
+      calcColSell: 'Verkauf',
+      calcPsychNote: '€{from} − €{delta} = €{to} (Rundungsanpassung)',
+      calcPsychExplainer: 'Die Psychologie rundet €200 → €198, €195 → €194 ab. Wenn keine dieser Regeln greift, gilt Verkauf = aufgerundeter Wert.',
+      calcLegacyFallback: 'Alte Preise — bitte neu suchen für Aufschlüsselung pro Zimmertyp.',
+      calcToggleAria: 'Berechnungspanel umschalten',
       cancelBefore: 'Stornierung bis',
       viewDetails: 'Details anzeigen',
       hotelDetails: 'Hoteldetails',

@@ -28,6 +28,9 @@ import {
   Inbox,
   Sparkles,
   Pencil,
+  Lock,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/Button';
@@ -42,7 +45,6 @@ import { ModalOverlay } from '@/components/ui/ModalOverlay';
 import { ContractPreviewModal } from '@/components/ui/ContractPreviewModal';
 import { EditCancellationDeadlineModal } from '@/components/ui/EditCancellationDeadlineModal';
 import { EditPaymentDeadlineModal } from '@/components/ui/EditPaymentDeadlineModal';
-import { MarginToggle } from '@/components/ui/MarginToggle';
 import { OdooLinkRequiredModal } from '@/components/ui/OdooLinkRequiredModal';
 import { isOdooLinkRequired, isOdooContactRequiredError } from '@/lib/utils/odooGate';
 import { isPaymentDeadlineRequired, isPaymentDeadlineRequiredError } from '@/lib/utils/paymentDeadlineGate';
@@ -2397,6 +2399,12 @@ function HotelCard({
   // Local to each HotelCard so opening one card's modal doesn't disturb
   // the others rendered in the same list.
   const [cancelEditOpen, setCancelEditOpen] = useState(false);
+  // Show-calculation panel — replaces the old MarginToggle. Defaults
+  // to collapsed on every page load; deliberately NOT persisted to
+  // localStorage so a staff member sharing their screen with a
+  // customer never leaks yesterday's calc trail. Mirrors the same
+  // rule from the search-page Show Calculation panel.
+  const [calcOpen, setCalcOpen] = useState(false);
 
   // Sync local rooms only when the hotel identity changes (not on every price update)
   const hotelIdRef = useRef(hotel.id);
@@ -2857,49 +2865,224 @@ function HotelCard({
             )
           )}</span>
         </div>
-        {/* Staff margin toggle — aggregate net/sell across all room
-            types into per-night averages so the toggle stays a single
-            block per hotel card (per BE handover §3.2 mock). The card
-            already exposes per-type markup via the inline MarkupDropdown
-            on each room row, so this surfaces the rolled-up picture
-            staff need for the Hub price comparison. */}
+        {/* Show Calculation panel — replaces MarginToggle. Same visual
+            language as the search-page Show Calculation panel, extended
+            with an aggregate margin section (rows-nights total sell +
+            total margin) that used to live in MarginToggle.
+            The BE snapshot of `sellCalculation` isn't stored on
+            proposal_hotels.rooms.<type> yet — the trail is FE-derived
+            from the currently stored net + sell (markup% is
+            (sell-net)/net × 100). This keeps the panel live-accurate
+            after staff edit markup/sell in the row inputs above; a
+            frozen BE snapshot would go stale on the first edit. See
+            Neha's message about the optional BE upgrade path. */}
         {(() => {
-          const roomEntries = Object.values(
-            hotel.rooms as Record<string, { net: number; sell: number; qty: number; nights: number }> || {},
-          );
-          if (roomEntries.length === 0) return null;
-          const totalRoomsNights = roomEntries.reduce(
-            (sum, d) => sum + (Number(d.qty) || 0) * (Number(d.nights) || 0),
+          const localRoomEntries = Object.entries(localRooms);
+          if (localRoomEntries.length === 0) return null;
+          const totalRoomsNights = localRoomEntries.reduce(
+            (sum, [, d]) => sum + (Number(d.qty) || 0) * (Number(d.nights) || 0),
             0,
           );
           if (totalRoomsNights <= 0) return null;
-          const totalNet = roomEntries.reduce(
-            (sum, d) => sum + Number(d.net ?? 0) * (Number(d.qty) || 0) * (Number(d.nights) || 0),
+          const totalNet = localRoomEntries.reduce(
+            (sum, [, d]) => sum + Number(d.net ?? 0) * (Number(d.qty) || 0) * (Number(d.nights) || 0),
             0,
           );
-          const totalSell = roomEntries.reduce(
-            (sum, d) => sum + Number(d.sell ?? 0) * (Number(d.qty) || 0) * (Number(d.nights) || 0),
+          const totalSell = localRoomEntries.reduce(
+            (sum, [, d]) => sum + Number(d.sell ?? 0) * (Number(d.qty) || 0) * (Number(d.nights) || 0),
             0,
           );
-          // Convert weighted totals into per-room/per-night values so the
-          // toggle's existing UI (which expects single numbers) renders
-          // correctly. The Margin Toggle re-multiplies by rooms × nights
-          // to surface the same totalSell - totalNet figure.
-          const avgNetPerNight = totalNet / totalRoomsNights;
-          const avgSellPerNight = totalSell / totalRoomsNights;
-          const totalRooms = roomEntries.reduce((sum, d) => sum + (Number(d.qty) || 0), 0);
-          // Use the modal nights (first entry's nights, since trip nights
-          // are uniform per-card). Safe fallback to 1.
-          const tripNights = roomEntries[0]?.nights ?? 1;
+          const totalMargin = totalSell - totalNet;
+          const totalRooms = localRoomEntries.reduce((sum, [, d]) => sum + (Number(d.qty) || 0), 0);
+          // Trip nights are uniform per card — safe to sample the first row.
+          const tripNights = localRoomEntries[0]?.[1]?.nights ?? 1;
+
+          // Per-row derivation. `raw` is the pre-round result; `ceil` is
+          // Math.ceil(raw). `psychExpected` is what the BE formula
+          // WOULD have applied (-2 for ceil%10==0, -1 for ceil%5==0,
+          // else 0). If `sell` matches `ceil + psychExpected` we
+          // classify as psychology; if it doesn't match ceil AND
+          // doesn't match a psych expectation, we classify as a
+          // manual override. Rendering uses these classifications to
+          // pick the right sub-note per row.
+          const trailRows = localRoomEntries.map(([type, detail]) => {
+            const net = Number(detail.net ?? 0);
+            const sell = Number(detail.sell ?? 0);
+            const qty = detail.qty ?? 1;
+            const nights = detail.nights ?? 1;
+            const markup = net >= 0.10 ? ((sell - net) / net) * 100 : 0;
+            const raw = net * (1 + markup / 100);
+            const ceil = Math.ceil(raw);
+            const psychExpected = ceil % 10 === 0 ? -2 : ceil % 5 === 0 ? -1 : 0;
+            const actualDelta = Math.round((sell - ceil) * 100) / 100;
+            const kind: 'clean' | 'psychology' | 'manual' =
+              actualDelta === 0
+                ? 'clean'
+                : actualDelta === psychExpected
+                  ? 'psychology'
+                  : 'manual';
+            const marginPerNight = sell - net;
+            return { type, detail, net, sell, qty, nights, markup, raw, ceil, actualDelta, kind, marginPerNight };
+          });
+
           return (
             <div className="mt-2">
-              <MarginToggle
-                sellPrice={avgSellPerNight}
-                netPrice={avgNetPerNight}
-                roomsAllocated={totalRooms || 1}
-                nights={tripNights}
-                currency={hotel.currency}
-              />
+              <button
+                type="button"
+                onClick={() => setCalcOpen((v) => !v)}
+                aria-expanded={calcOpen}
+                aria-label={t.offer.calcToggleAria}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 border font-montserrat text-[12px] font-semibold transition-colors',
+                  calcOpen
+                    ? 'bg-sett-primary/15 border-sett-primary/50 text-sett-green-dark'
+                    : 'bg-white border-sett-border-light text-sett-text-secondary hover:border-sett-primary/40 hover:text-sett-green-dark',
+                )}
+              >
+                {calcOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden />
+                )}
+                {calcOpen ? t.offer.calcHide : t.offer.calcShow}
+              </button>
+
+              {calcOpen && (
+                <div
+                  className="mt-3 rounded-[12px] border border-sett-border-light p-4"
+                  style={{
+                    background: '#F7F7F7',
+                    borderLeft: '3px solid #AAC737',
+                  }}
+                >
+                  {/* Staff-only banner — reuses the pattern MarginToggle
+                      used so staff instantly recognise this as internal. */}
+                  <div className="flex items-center gap-1.5 mb-3">
+                    <Lock className="w-3 h-3 text-sett-text-accent" aria-hidden />
+                    <span className="font-montserrat text-[10px] font-semibold uppercase tracking-[0.05em] text-sett-text-accent">
+                      {t.offer.calcStaffOnlyBanner}
+                    </span>
+                  </div>
+
+                  {/* Panel header: title + formula strap */}
+                  <div className="flex items-start justify-between gap-3 mb-3 flex-wrap">
+                    <h4 className="font-montserrat font-bold text-[13px] uppercase tracking-[0.05em] text-sett-navy">
+                      {t.offer.calcTitle}
+                    </h4>
+                    <span className="font-montserrat text-[11px] font-medium text-sett-text-accent">
+                      {t.offer.calcFormula}
+                    </span>
+                  </div>
+
+                  {/* Trail table — extends the search-page's 5 columns
+                      with a Margin/rm/night column at the far right
+                      (unique to this surface's staff needs). */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[600px]">
+                      <thead>
+                        <tr className="border-b border-sett-border-light">
+                          <th className="text-left font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 pr-3 whitespace-nowrap">
+                            {t.offer.calcColRoomType}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 px-2 whitespace-nowrap">
+                            {t.offer.calcColNet}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 px-2 whitespace-nowrap">
+                            {t.offer.calcColRaw}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 px-2 whitespace-nowrap">
+                            {t.offer.calcColCeil}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 px-2 whitespace-nowrap">
+                            {t.offer.calcColSell}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 pl-2 whitespace-nowrap">
+                            {t.offer.calcColMarginPerNight}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {trailRows.map((row) => (
+                          <tr key={row.type} className="border-b border-sett-border-light last:border-0">
+                            <td className="py-2 pr-3 font-montserrat text-[12px] text-sett-navy font-medium">
+                              {getRoomLabel(row.type, row.detail, t.addHotel)}
+                            </td>
+                            <td className="py-2 px-2 text-right font-montserrat text-[12px] text-sett-text-secondary tabular-nums">
+                              €{row.net.toFixed(2)}
+                            </td>
+                            <td className="py-2 px-2 text-right font-montserrat text-[12px] text-sett-text-secondary tabular-nums">
+                              €{row.raw.toFixed(2)}
+                            </td>
+                            <td className="py-2 px-2 text-right font-montserrat text-[12px] text-sett-text-secondary tabular-nums">
+                              €{row.ceil}
+                            </td>
+                            <td className="py-2 px-2 text-right font-montserrat text-[12px] font-semibold text-sett-navy tabular-nums">
+                              €{row.sell.toFixed(2)}
+                              {row.kind === 'psychology' && (
+                                <div className="text-[10px] font-normal text-sett-green-dark leading-tight mt-0.5 whitespace-nowrap">
+                                  {t.offer.calcPsychNote
+                                    .replace('{from}', String(row.ceil))
+                                    .replace('{delta}', String(Math.abs(row.actualDelta)))
+                                    .replace('{to}', row.sell.toFixed(2))}
+                                </div>
+                              )}
+                              {row.kind === 'manual' && (
+                                <div className="text-[10px] font-normal text-amber-700 leading-tight mt-0.5 whitespace-nowrap">
+                                  {t.offer.calcManualOverride
+                                    .replace('{ceil}', String(row.ceil))
+                                    .replace('{sell}', row.sell.toFixed(2))}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2 pl-2 text-right font-montserrat text-[12px] text-sett-navy font-semibold tabular-nums">
+                              €{row.marginPerNight.toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Aggregate totals — the numbers the old MarginToggle
+                      used to lead with. Total sell + total margin sit in
+                      a divided sub-section below the trail so staff can
+                      still get the "how profitable is this hotel"
+                      answer at a glance. Room-nights breakdown mirrors
+                      the copy from the old MarginToggle exactly. */}
+                  <div className="mt-4 pt-3 border-t border-sett-border-light space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-montserrat text-[12px] text-sett-text-secondary">
+                        {t.offer.calcTotalSell}
+                      </span>
+                      <span className="font-montserrat text-[13px] font-semibold text-sett-navy tabular-nums">
+                        €{totalSell.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex items-start justify-between">
+                      <div className="flex flex-col">
+                        <span className="font-montserrat text-[12px] font-semibold text-sett-navy">
+                          {t.offer.calcTotalMargin}
+                        </span>
+                        <span className="font-montserrat text-[10px] text-sett-text-accent">
+                          {t.offer.calcRoomNightsBreakdown
+                            .replace('{rooms}', String(totalRooms))
+                            .replace('{nights}', String(tripNights))}
+                        </span>
+                      </div>
+                      <span className="font-montserrat text-[14px] font-bold text-sett-green-dark tabular-nums">
+                        €{totalMargin.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Footnote — explains psychology + manual-override
+                      cases so staff can decode the row sub-notes above.
+                      Only visible when the panel is open. */}
+                  <p className="font-montserrat text-[11px] text-sett-text-accent leading-snug mt-3 italic">
+                    {t.offer.calcExplainer}
+                  </p>
+                </div>
+              )}
             </div>
           );
         })()}

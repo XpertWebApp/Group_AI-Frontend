@@ -303,11 +303,55 @@ export interface PerTypeAllocation {
   actualDescriptions?: string[];
 }
 
+/**
+ * Full price-calculation trail attached to every supplierSplit entry.
+ * See `public/icons/backendguide.md` §2.1 — the BE runs the same
+ * formula the FE would (net × (1+markup) → ceil → psychology → sell)
+ * and ships every intermediate value so the "Show calculation" panel
+ * can render exactly what happened without any FE math.
+ *
+ * The panel MUST source every displayed value from these fields — do
+ * not recompute on the FE. Keeps the customer-visible sell price and
+ * the panel's arithmetic in lockstep even if the BE tweaks the psych
+ * rule later.
+ */
+export interface SellCalculation {
+  /** The net supplier price this row was quoted at (mirrors `pricePerRoomPerNight`). */
+  buyingPrice: number;
+  /** Markup% used in the formula, either from Settings or an explicit override on the calculate-price endpoint. */
+  markupPercent: number;
+  /** net × (1 + markup/100), pre-rounding. */
+  raw: number;
+  /** Math.ceil(raw). */
+  ceil: number;
+  /** Psychology bump — 0, -1, or -2. */
+  psychAdjustment: number;
+  /** ceil + psychAdjustment — the price the customer sees. */
+  sellPrice: number;
+}
+
 export interface SupplierSplitItem {
   tid: string;
   rooms: number;
   supplierCode: string;
   sessionId?: string;
+  /** The room type this supplier row is fulfilling. Same taxonomy as
+   *  perTypeAllocations[].roomType. May be undefined on legacy
+   *  cached rows — see doc §5 edge case 1. */
+  roomType?: string;
+  /** Net supplier price per room per night. */
+  pricePerRoomPerNight?: number;
+  /** Meal type / plan for THIS row (BB, RO, etc). */
+  mealType?: string;
+  /** Human-readable meal name (Breakfast Buffet, Room Only, etc). */
+  mealName?: string;
+  /** Sell price per room per night computed via the BE formula.
+   *  Undefined on legacy cached rows — fall back to hotel-level
+   *  sellingPricePerRoomPerNight and hide the calculation panel row. */
+  sellPricePerRoomPerNight?: number;
+  /** Full calculation trail for the "Show calculation" panel. */
+  sellCalculation?: SellCalculation;
+  currency?: string;
   [key: string]: unknown;
 }
 
