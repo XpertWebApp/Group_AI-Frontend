@@ -1524,16 +1524,17 @@ export default function AddHotelPage() {
       // Per staff request (Option A): force Settings → General default
       // markup on every NEW hotel added to an offer, so the admin's
       // configured markup is the source of truth for fresh additions.
-      // Sell = ceil(net × (1 + settingsMarkup/100)) — matches the
-      // BE formula (`public/icons/backendguide.md` §2.1) sans the
-      // psychology bump. We deliberately skip the psychology step
-      // here because staff may manually adjust sell afterwards and
-      // an odd -2/-1 nudge would confuse the derived markup% shown
-      // in the row's MarkupDropdown. Fall back to BE-emitted sell
+      // Sell = net × (1 + settingsMarkup/100), rounded to 2 decimals like
+      // any currency value — NOT ceil()'d to a whole euro. Ceiling nudged
+      // the sell up (e.g. 66.22 → 78.14 → 79.00), which made the row's
+      // derived markup% drift above the configured value (18% → 19.31%).
+      // Rounding to cents keeps the displayed markup exactly equal to the
+      // Settings default (18% → 18.00%, 18.6% → 18.60%). Staff can still
+      // manually adjust sell afterwards. Fall back to the BE-emitted sell
       // only if Settings hasn't loaded yet.
       const applySettingsMarkup = (net: number): number => {
         if (settingsDefaultMarkup == null) return NaN;
-        return Math.ceil(net * (1 + settingsDefaultMarkup / 100));
+        return Math.round(net * (1 + settingsDefaultMarkup / 100) * 100) / 100;
       };
 
       const rooms: Record<string, { net: number; sell: number; qty: number; nights: number }> = {};

@@ -2265,6 +2265,30 @@ function MarkupDropdown({
     setCustomValue('');
   };
 
+  // The markup shown is DERIVED from net + sell ((sell-net)/net), and sell is
+  // stored to 2 decimals while net often has more — so a configured 10.45%
+  // lands at 10.4487% on one room and 10.454% on another, and no fixed decimal
+  // rounding shows a consistent figure (10.4 vs 10.5). Snap the displayed value
+  // back to the exact number the admin set (the Settings default) or a preset
+  // when the derived value is within the rounding drift (≤ 0.1), so every room
+  // reads the same as the setting (10.45%, 18%, …). Genuinely custom values
+  // fall through to a plain 2-decimal display.
+  const displayMarkup = (() => {
+    const targets = [defaultMarkup, ...MARKUP_PRESETS].filter(
+      (x): x is number => x != null,
+    );
+    let best = Math.round(value * 100) / 100;
+    let bestDist = 0.1;
+    for (const target of targets) {
+      const dist = Math.abs(value - target);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = target;
+      }
+    }
+    return best;
+  })();
+
   return (
     <div className="relative inline-block">
       <button
@@ -2274,7 +2298,7 @@ function MarkupDropdown({
         onClick={() => setOpen(!open)}
         className="flex items-center gap-1 px-2 py-1 rounded border border-sett-border hover:border-sett-primary text-body text-sett-text-primary bg-white transition-colors min-w-[72px] justify-between"
       >
-        <span>{value % 1 === 0 ? Math.round(value) : value.toFixed(2)}%</span>
+        <span>{String(displayMarkup)}%</span>
         <svg className="w-3 h-3 text-sett-text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
         </svg>

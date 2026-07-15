@@ -154,7 +154,21 @@ export default function GeneralConfigPage() {
                   type="text"
                   inputMode="decimal"
                   value={markup}
-                  onChange={(e) => setMarkup(e.target.value)}
+                  onChange={(e) => {
+                    // Markup is a percentage — only allow digits and a single
+                    // decimal separator (`.` or `,`). Strip everything else as
+                    // it's typed/pasted so letters and symbols never enter the
+                    // field. `inputMode="decimal"` alone only hints the mobile
+                    // keyboard; it doesn't block typing on desktop.
+                    let cleaned = e.target.value.replace(/[^\d.,]/g, '');
+                    const sep = cleaned.search(/[.,]/);
+                    if (sep !== -1) {
+                      cleaned =
+                        cleaned.slice(0, sep + 1) +
+                        cleaned.slice(sep + 1).replace(/[.,]/g, '');
+                    }
+                    setMarkup(cleaned);
+                  }}
                   placeholder="e.g. 18.5"
                   error={errorMessage}
                   suffix="%"
