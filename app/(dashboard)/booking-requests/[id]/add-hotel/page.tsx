@@ -1692,18 +1692,6 @@ export default function AddHotelPage() {
     return sum > 0 ? sum : undefined;
   })();
 
-  // Sort by descending arrival order so newly-streamed hotels appear at the
-  // top of each section. Cards that arrived together (same poll tick) tie-break
-  // on their relative order within `completedResults`, which keeps groups stable.
-  // Hotels without an arrival stamp (defensive — shouldn't normally happen)
-  // fall to the bottom.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const byNewestFirst = (a: HotelSearchResult, b: HotelSearchResult) => {
-    const ai = arrivalOrderRef.current.get(a.hotelCode) ?? 0;
-    const bi = arrivalOrderRef.current.get(b.hotelCode) ?? 0;
-    return bi - ai;
-  };
-
   // Sort results by the hotel's nightly rate. `sellingPricePerRoomPerNight`
   // is the canonical headline rate (same field used for price filtering).
   // Default puts the highest rate on top; the toggle flips the direction.
