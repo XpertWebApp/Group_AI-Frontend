@@ -13,6 +13,7 @@ import {
   Sofa, Dumbbell, Waves, Briefcase, ConciergeBell, Sparkles,
   WashingMachine, Dog, Flower2, TreePine, RotateCcw, X, SquarePen, ZoomIn, Users,
   Phone, Shirt, ShoppingBag, Scissors, Car, Stethoscope, MoveVertical,
+  ArrowDownWideNarrow, ArrowUpNarrowWide,
   type LucideIcon,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -465,6 +466,9 @@ export default function AddHotelPage() {
     phase: HotelSearchPhase | null;
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  // Sort direction for the hotel results by nightly rate. Default: highest
+  // rate on top (descending), per staff request; toggle flips to ascending.
+  const [rateSortDir, setRateSortDir] = useState<'desc' | 'asc'>('desc');
   /** Set by the catch block when the BE returns `NATIONALITY_REQUIRED`.
    *  Drives a dedicated error banner with an "Edit Request" CTA instead
    *  of the generic retry button. Per BE handover §2.4. */
@@ -1693,17 +1697,27 @@ export default function AddHotelPage() {
   // on their relative order within `completedResults`, which keeps groups stable.
   // Hotels without an arrival stamp (defensive — shouldn't normally happen)
   // fall to the bottom.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const byNewestFirst = (a: HotelSearchResult, b: HotelSearchResult) => {
     const ai = arrivalOrderRef.current.get(a.hotelCode) ?? 0;
     const bi = arrivalOrderRef.current.get(b.hotelCode) ?? 0;
     return bi - ai;
   };
 
+  // Sort results by the hotel's nightly rate. `sellingPricePerRoomPerNight`
+  // is the canonical headline rate (same field used for price filtering).
+  // Default puts the highest rate on top; the toggle flips the direction.
+  const byRate = (a: HotelSearchResult, b: HotelSearchResult) => {
+    const av = a.sellingPricePerRoomPerNight ?? 0;
+    const bv = b.sellingPricePerRoomPerNight ?? 0;
+    return rateSortDir === 'desc' ? bv - av : av - bv;
+  };
+
   // Apply filters separately to main and star-mismatch results (not to true alternatives)
-  const filteredMainResults = [...applyFilters(mainResults)].sort(byNewestFirst);
-  const filteredStarMismatchResults = [...applyFilters(starMismatchResults)].sort(byNewestFirst);
+  const filteredMainResults = [...applyFilters(mainResults)].sort(byRate);
+  const filteredStarMismatchResults = [...applyFilters(starMismatchResults)].sort(byRate);
   // True alternatives use raw list (no star/price/amenity filters applied)
-  const filteredAltResults = [...trueAltResults].sort(byNewestFirst);
+  const filteredAltResults = [...trueAltResults].sort(byRate);
   // Combine: main results first, then star-mismatch, then true alternatives
   const filteredResults = [...filteredMainResults, ...filteredStarMismatchResults, ...filteredAltResults];
 
@@ -2890,6 +2904,20 @@ export default function AddHotelPage() {
                         </p>
                       </div>
                       {searchMoreInlineSlot}
+                      {/* Sort results by nightly rate — toggles high→low / low→high. */}
+                      <button
+                        type="button"
+                        onClick={() => setRateSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                        className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full border border-sett-border hover:border-sett-primary text-sett-text-secondary hover:text-sett-text-primary transition-colors shrink-0 font-montserrat text-[12px] font-semibold"
+                        title={rateSortDir === 'desc' ? t.addHotel.sortRateHighLow : t.addHotel.sortRateLowHigh}
+                      >
+                        {rateSortDir === 'desc'
+                          ? <ArrowDownWideNarrow className="w-4 h-4" />
+                          : <ArrowUpNarrowWide className="w-4 h-4" />}
+                        <span className="hidden sm:inline">
+                          {rateSortDir === 'desc' ? t.addHotel.sortRateHighLow : t.addHotel.sortRateLowHigh}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         onClick={handleRestartSearch}
@@ -3385,6 +3413,16 @@ function HotelResultCard({
   // so a staff member sharing their screen with a customer never leaks
   // yesterday's calc-trail on this-morning's page load.
   const [calcOpen, setCalcOpen] = useState(false);
+  // Which room types have their supplier-breakdown dropdown expanded (keyed by
+  // the lowercased room type). Collapsed by default — click to reveal.
+  const [openSuppliers, setOpenSuppliers] = useState<Set<string>>(() => new Set());
+  const toggleSuppliers = (key: string) =>
+    setOpenSuppliers((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   const isLimited = hotel.capacityStatus === 'LIMITED';
   const isInsufficient = hotel.capacityStatus === 'INSUFFICIENT';
   // Only show a badge for non-CONFIRMED states — CONFIRMED is the default
@@ -3425,6 +3463,106 @@ function HotelResultCard({
     }
     return bucket;
   })();
+
+  // Full supplier breakdown per room type: which supplier(s) fulfilled the
+  // rooms of a given type, and how many rooms from each. A room type can be
+  // split across multiple suppliers (e.g. 11 Single = 6 from EANRP + 5 from
+  // HBA), so we sum rooms per (roomType, supplierCode) instead of collapsing
+  // to a single representative like `splitByRoomType` above.
+  const suppliersByRoomType = (() => {
+    const bucket = new Map<string, Map<string, number>>();
+    for (const s of hotel.supplierSplit ?? []) {
+      const key = String(s.roomType ?? '').toLowerCase();
+      if (!key) continue;
+      const code = s.supplierCode || '—';
+      const inner = bucket.get(key) ?? new Map<string, number>();
+      inner.set(code, (inner.get(code) ?? 0) + (typeof s.rooms === 'number' ? s.rooms : 0));
+      bucket.set(key, inner);
+    }
+    const out = new Map<string, Array<{ supplierCode: string; rooms: number }>>();
+    Array.from(bucket.entries()).forEach(([k, inner]) => {
+      out.set(
+        k,
+        Array.from(inner.entries())
+          .map(([supplierCode, rooms]) => ({ supplierCode, rooms }))
+          .sort((a, b) => b.rooms - a.rooms),
+      );
+    });
+    return out;
+  })();
+
+  // Total rooms this hotel pulls from each supplier, summed across ALL room
+  // types. Feeds the per-chip hover and the image badge.
+  const supplierHotelTotals = (() => {
+    const totals = new Map<string, number>();
+    for (const s of hotel.supplierSplit ?? []) {
+      const code = s.supplierCode || '';
+      if (!code) continue;
+      totals.set(code, (totals.get(code) ?? 0) + (typeof s.rooms === 'number' ? s.rooms : 0));
+    }
+    return totals;
+  })();
+
+  // Image badge: primary supplier (most rooms) + "+N" when the hotel's rooms
+  // come from more than one supplier (e.g. "EANRP +2"). Hover lists them all.
+  const distinctHotelSuppliers = Array.from(supplierHotelTotals.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([code]) => code);
+  const primaryHotelSupplier =
+    distinctHotelSuppliers[0]
+    ?? hotel.supplierSplit?.[0]?.supplierCode
+    ?? hotel.bestOption?.supplierCode
+    ?? '';
+  const otherHotelSupplierCount = Math.max(0, distinctHotelSuppliers.length - 1);
+  const imageSupplierLabel = primaryHotelSupplier
+    ? otherHotelSupplierCount > 0
+      ? `${primaryHotelSupplier} +${otherHotelSupplierCount}`
+      : primaryHotelSupplier
+    : '';
+
+  // Per-type supplier breakdown as a click-to-expand dropdown (used in both the
+  // desktop and mobile room rows). Collapsed shows a "Suppliers (N) ▾" toggle;
+  // expanded shows the total rooms and how many came from each supplier.
+  const renderRoomSuppliers = (roomType: string) => {
+    const key = String(roomType).toLowerCase();
+    const list = suppliersByRoomType.get(key);
+    if (!list || list.length === 0) return null;
+    const total = list.reduce((sum, s) => sum + s.rooms, 0);
+    const open = openSuppliers.has(key);
+    return (
+      <div className="mt-1">
+        <button
+          type="button"
+          onClick={() => toggleSuppliers(key)}
+          className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.03em] text-sett-text-accent hover:text-sett-text-primary transition-colors"
+          aria-expanded={open}
+        >
+          {t.addHotel.roomSuppliersLabel} ({list.length})
+          <ChevronDown className={cn('w-3 h-3 transition-transform', open && 'rotate-180')} />
+        </button>
+        {open && (
+          <div className="mt-1 flex flex-col gap-1 pl-1">
+            <div className="text-[11px] text-sett-text-secondary">
+              {t.addHotel.roomSuppliersTotal}:{' '}
+              <span className="font-semibold tabular-nums text-sett-text-primary">{total}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {list.map((s) => (
+                <span
+                  key={s.supplierCode}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-sett-fill border border-sett-border/60 text-[11px] font-semibold text-sett-text-secondary tabular-nums"
+                >
+                  {s.supplierCode}
+                  <span className="text-sett-text-accent">·</span>
+                  {s.rooms}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const roomTypes: Array<{
     roomType: string;
@@ -3508,10 +3646,38 @@ function HotelResultCard({
             </div>
           )}
 
-          {(hotel.supplierSplit?.[0]?.supplierCode ?? hotel.bestOption?.supplierCode) && (
-            <span className="absolute bottom-0 right-0 rounded-tl-[14px] bg-[#F7F7F7] px-3 py-2 font-montserrat text-[14px] font-semibold leading-none text-[#1D1D1D] z-10">
-              {hotel.supplierSplit?.[0]?.supplierCode ?? hotel.bestOption?.supplierCode}
-            </span>
+          {imageSupplierLabel && (
+            <div className="group/supplier absolute bottom-0 right-0 z-10">
+              <span className="block rounded-tl-[14px] bg-[#F7F7F7] px-3 py-2 font-montserrat text-[14px] font-semibold leading-none text-[#1D1D1D] cursor-help">
+                {imageSupplierLabel}
+              </span>
+              {/* Premium frosted-glass hover card — supplier NAMES only. */}
+              {distinctHotelSuppliers.length > 0 && (
+                <div className="pointer-events-none absolute bottom-full right-0 mb-2.5 z-30 origin-bottom-right opacity-0 scale-90 translate-y-1.5 transition-all duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)] group-hover/supplier:opacity-100 group-hover/supplier:scale-100 group-hover/supplier:translate-y-0">
+                  <div className="relative rounded-[18px] bg-white/80 backdrop-blur-xl px-3.5 py-3 shadow-[0_16px_40px_-10px_rgba(15,23,42,0.45)] ring-1 ring-black/5 border border-white/70">
+                    <div className="flex items-center gap-1.5 mb-2">
+                      <span className="inline-block w-1.5 h-1.5 rounded-full bg-sett-primary" />
+                      <span className="font-montserrat text-[10px] font-bold uppercase tracking-[0.1em] text-sett-text-accent">
+                        {t.addHotel.roomSuppliersLabel}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-w-[240px]">
+                      {distinctHotelSuppliers.map((code) => (
+                        <span
+                          key={code}
+                          className="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full bg-gradient-to-b from-white to-sett-light-green-bg/60 border border-sett-primary/25 shadow-sm font-montserrat text-[12px] font-semibold text-sett-navy whitespace-nowrap"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-sett-primary" />
+                          {code}
+                        </span>
+                      ))}
+                    </div>
+                    {/* Soft pointer echoing the card's frosted fill */}
+                    <div className="absolute top-full right-5 -mt-px h-0 w-0 border-x-[6px] border-x-transparent border-t-[7px] border-t-white/80" />
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -3858,6 +4024,7 @@ function HotelResultCard({
                               </div>
                             </div>
                           )}
+                          {renderRoomSuppliers(rt.roomType)}
                         </td>
                         <td className="py-2.5 px-2 text-center font-montserrat text-[14px] text-sett-text-secondary whitespace-nowrap align-top tabular-nums">
                           {rt.roomsAllocated}
@@ -3927,7 +4094,6 @@ function HotelResultCard({
                             <AlertTriangle className="w-3 h-3" />
                           </span>
                         )}
-                        {rt.supplierCode && <span className="block text-[11px] text-sett-text-accent mt-0.5 w-full">{rt.supplierCode}</span>}
                       </p>
                       {rt.actualDescriptions && rt.actualDescriptions.length > 0 && (
                         <div className="mt-1.5">
@@ -3936,6 +4102,7 @@ function HotelResultCard({
                           </div>
                         </div>
                       )}
+                      {renderRoomSuppliers(rt.roomType)}
                     </div>
                     <div className="text-right">
                       <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.priceTableSell}</span>

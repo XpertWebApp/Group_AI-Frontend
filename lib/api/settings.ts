@@ -179,9 +179,41 @@ export const settingsApi = {
     const { data } = await apiClient.get<{ data: SupplierLimitsResponse }>('/settings/supplier-limits', { params });
     return data.data;
   },
-  updateSupplierLimit: async (supplierCode: string, payload: { maxRooms?: number; groupsAllowed?: boolean; notes?: string | null }) => {
-    const { data } = await apiClient.patch<{ data: SupplierLimit }>(`/settings/supplier-limits/${supplierCode}`, payload);
+  // Rows are identified by internal `id` (UUID), NOT supplierCode — codes are
+  // not unique (e.g. Expedia PKG + SA both use EANRP as separate rows).
+  updateSupplierLimit: async (
+    id: string,
+    payload: {
+      supplierCode?: string;
+      providerName?: string;
+      accCode?: string | null;
+      maxRooms?: number;
+      groupsAllowed?: boolean;
+      notes?: string | null;
+    },
+  ) => {
+    const { data } = await apiClient.patch<{ data: SupplierLimit }>(
+      `/settings/supplier-limits/${id}`,
+      payload,
+    );
     return data.data;
+  },
+  createSupplierLimit: async (payload: {
+    supplierCode: string;
+    providerName: string;
+    accCode?: string | null;
+    maxRooms?: number;
+    groupsAllowed?: boolean;
+    notes?: string | null;
+  }) => {
+    const { data } = await apiClient.post<{ data: SupplierLimit }>(
+      '/settings/supplier-limits',
+      payload,
+    );
+    return data.data;
+  },
+  deleteSupplierLimit: async (id: string) => {
+    await apiClient.delete(`/settings/supplier-limits/${id}`);
   },
 
 };
