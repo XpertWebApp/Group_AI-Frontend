@@ -211,7 +211,7 @@ export interface ProposalHotel {
    *  — never the raw `cancelDeadline` directly. */
   effectiveCancelDeadline?: string | null;
   supplierCode?: string | null;
-  rooms?: Record<string, { net: number; sell: number; qty: number; nights: number }> | null;
+  rooms?: Record<string, { net: number; sell: number; qty: number; nights: number; maxQty?: number; supplierBreakdown?: Array<{ supplierCode: string; rooms: number }> }> | null;
   latitude?: number | null;
   longitude?: number | null;
   starRating?: number | null;
@@ -351,6 +351,10 @@ export interface SupplierSplitItem {
   sellPricePerRoomPerNight?: number;
   /** Full calculation trail for the "Show calculation" panel. */
   sellCalculation?: SellCalculation;
+  /** Allocation priority for this supplier per Neha's 2026-07-17 handover.
+   *  Shipped on the search response so the FE can render a colour-coded
+   *  dot next to the supplier code. Absent on older cached rows. */
+  priority?: 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID';
   currency?: string;
   [key: string]: unknown;
 }

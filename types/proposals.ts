@@ -10,6 +10,28 @@ export interface RoomDetail {
   sell: number;
   qty: number;
   nights: number;
+  /**
+   * Maximum quantity the supplier(s) can provide for this room type,
+   * captured at add-to-offer time from the search response's
+   * `supplierSplit[]` aggregation. Populated for hotels added AFTER
+   * the manual-split feature ships (Neha's 2026-07-15 handover §4);
+   * absent on older ProposalHotel rows — in that case the FE falls
+   * back to no upper cap.
+   */
+  maxQty?: number;
+  /**
+   * Per-room-type supplier breakdown persisted by the BE from the
+   * top-level `supplierSplit[]` we send at add-to-offer time
+   * (Neha's Manual Room Split follow-up, 2026-07-15). The FE
+   * `buildSupplierHint` reads this to render "HBA 4 · EANRP 2" style
+   * hints under the QtyStepper. When the array is absent (legacy
+   * proposals or hotels added before this contract existed), the
+   * hint falls back to the hotel-level `supplierCode` + `maxQty`.
+   *
+   * `rooms` here is the count that supplier reported for this room
+   * type — sum across the array equals `maxQty`.
+   */
+  supplierBreakdown?: Array<{ supplierCode: string; rooms: number }>;
   actualDescriptions?: string[];
 }
 
@@ -33,12 +55,25 @@ export interface AddProposalHotelPayload {
   /** Deep-link into SETTHub for this hotel. Captured from the search-result
    *  payload at add-time so it can be re-used on the request summary page. */
   sethubDetailsUrl?: string | null;
+  /**
+   * Per-room-type supplier availability captured from the search response.
+   * The BE groups this by `roomType` and writes `supplierBreakdown` +
+   * `maxQty` inside each `rooms.<type>` object before persisting, then
+   * strips the top-level field (Neha's Manual Room Split follow-up,
+   * 2026-07-15). Pass the search response's `HotelResult.supplierSplit`
+   * through verbatim — same shape, no transformation.
+   *
+   * Legacy path: callers that omit this get their `rooms` JSON saved
+   * as-is with no enrichment; the FE hint then falls back to the
+   * hotel-level supplierCode + maxQty.
+   */
+  supplierSplit?: Array<{ roomType: string; supplierCode: string; rooms: number }>;
 }
 
 export interface AdjustHotelPricingPayload {
   rooms?: Record<
     string,
-    { net?: number; sell?: number; qty?: number; nights?: number }
+    { net?: number; sell?: number; qty?: number; nights?: number; maxQty?: number }
   >;
   totalPrice?: number;
   currency?: string;

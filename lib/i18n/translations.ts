@@ -328,6 +328,44 @@ export const translations = {
       cannotChangeClosedOffer: 'Cannot change on a closed offer',
       totalPurchase: 'Total Purchase',
       totalSell: 'Total Sell',
+      // ── Manual room split across hotels (Neha 2026-07-15 handover) ──
+      // Aggregate summary at the top of the Added Hotels section — shows
+      // rooms-allocated-so-far vs rooms-requested, colour-coded by state.
+      allocationTitle: 'Rooms allocated',
+      allocationHeader: 'Rooms allocated: {allocated} of {requested}',
+      allocationPerfect: 'All rooms allocated',
+      allocationRemaining: '{n} rooms remaining',
+      allocationRemainingHint: '{n} rooms remaining — add more hotels or increase allocations',
+      allocationOver: '⚠ Over-allocated by {n} rooms — please review',
+      allocationShowBreakdown: 'Show per-type breakdown',
+      allocationHideBreakdown: 'Hide per-type breakdown',
+      allocationColRoomType: 'Room type',
+      allocationColRequested: 'Requested',
+      allocationColAllocated: 'Allocated',
+      allocationColRemaining: 'Remaining',
+      allocationRowTotal: 'Total',
+      allocationEmpty: 'Add a hotel to start allocating rooms.',
+      // Qty stepper on each hotel row
+      qtyDecrement: 'Decrease quantity',
+      qtyIncrement: 'Increase quantity',
+      qtyMaxTooltip: 'Maximum supplier availability for this room type reached',
+      qtyCappedNote: 'Capped at {maxQty} (supplier max)',
+      // Supplier hint under the QtyStepper. Shows staff which supplier the
+      // rooms come from and how many are available in total.
+      // {supplier} = code (HBA), {maxQty} = total across all suppliers,
+      // {n} = number of extra suppliers hidden when we truncate at 2.
+      qtySupplierHint: '{supplier} · max {maxQty}',
+      qtySupplierMore: '+{n} more',
+      qtyMaxHintNoSupplier: 'max {maxQty}',
+      qtySupplierTooltip: 'Rooms allocated by {supplier} — up to {maxQty} available',
+      qtySupplierBreakdownTooltip: 'Room availability by supplier',
+      // Zero-qty muted row subtitle
+      qtyNotAllocated: 'Not allocated',
+      // Toasts
+      qtyUpdated: 'Room quantity updated',
+      qtyUpdateFailed: 'Failed to update — please try again',
+      // Read-only banner shown when proposal status is non-modifiable
+      readOnlyBanner: 'This proposal can no longer be edited.',
       // ── Show Calculation panel on the Added Hotels cards (staff-only) ──
       // Same visual language as the search-page calc panel (t.addHotel.calc*)
       // but the copy is proposal-editor-scoped: derivation trail is
@@ -1437,10 +1475,19 @@ export const translations = {
       newSupplier: 'New Supplier',
       editSupplier: 'Edit Supplier',
       maxPerBooking: 'MAX PER BOOKING',
+      // Tooltip shown when the maxRooms cell displays ∞ (i.e. stored value is 0).
+      // BE treats 0 as "unlimited" — the sentinel; surface that in plain English
+      // so admins don't misread the cell as "zero rooms allowed".
+      maxRoomsUnlimitedTooltip: 'Unlimited — no cap on rooms this supplier can fulfil',
       actions: 'ACTIONS',
       delete: 'Delete',
-      deleteTitle: 'Delete supplier?',
-      deleteMessage: 'Delete "{name}" ({code})? This removes its room limit — the supplier then falls back to the default cap.',
+      // Reframed for the toggle-first world — delete is now the
+      // permanent-removal action, not the "hide temporarily" action.
+      // Per handover §"Delete stays — but reframe it".
+      deleteTitle: 'Delete {name}?',
+      deleteMessage: 'This will permanently remove the supplier and all its settings (room limit, ACC code, notes) from the system.',
+      deleteTemporaryHint: 'If you only want to temporarily stop using this supplier, use the enable/disable toggle instead — that preserves the settings so you can re-enable later.',
+      deletePermanent: 'Delete permanently',
       cancel: 'Cancel',
       save: 'Save',
       create: 'Create',
@@ -1454,6 +1501,40 @@ export const translations = {
       supplierCreated: 'Supplier added',
       supplierDeleted: 'Supplier deleted',
       saveFailed: 'Could not save supplier',
+      // ── Enable/Disable toggle (per handover 2026-07-15) ──
+      status: 'Status',
+      enable: 'Enable',
+      disable: 'Disable',
+      // Aria labels — {name} = provider name. Describes the ACTION the click will take,
+      // not the current state (screen-reader convention).
+      ariaEnable: 'Enable {name}',
+      ariaDisable: 'Disable {name}',
+      // Toasts. {name} = provider name.
+      supplierEnabled: '{name} enabled — will appear in future searches',
+      supplierDisabled: '{name} disabled — will not appear in future searches',
+      supplierToggleFailed: 'Failed to update {name} — please try again',
+      // Summary line above the table. {total} = total suppliers, {enabled} = enabled count, {disabled} = disabled count.
+      summary: 'Showing {total} suppliers — {enabled} enabled, {disabled} disabled',
+      // Warning banner shown when 0 suppliers are enabled.
+      allDisabledWarning: 'Warning: no suppliers are enabled — all future searches will return no hotels.',
+      // ── Priority column (Neha 2026-07-17 handover) ──
+      // Column header + dropdown labels for the four allocation tiers.
+      priority: 'Priority',
+      priorityHigh: 'High',
+      priorityMedium: 'Medium',
+      priorityLow: 'Low',
+      priorityAvoid: 'Avoid',
+      // Column-header hover tooltip explaining what priority controls.
+      priorityHeaderTooltip: 'Higher-priority suppliers are picked first during hotel search. Within the same tier, cheapest supplier wins.',
+      // Aria label for the priority dropdown, {name} = provider name.
+      priorityAriaLabel: 'Set priority for {name}',
+      // Success + failure toasts. {name} = provider name, {level} = priority label (High/Medium/Low/Avoid).
+      priorityUpdated: '{name} priority set to {level} — will apply on next search',
+      priorityUpdateFailed: 'Failed to update priority — please try again',
+      // Extended summary line — appears alongside the enabled/disabled counts.
+      priorityBreakdown: 'HIGH: {high} · MEDIUM: {medium} · LOW: {low} · AVOID: {avoid}',
+      // Warning banner shown when 100% of suppliers are set to AVOID.
+      allAvoidWarning: 'All suppliers set to AVOID — searches will use them as last resort.',
     },
   },
 
@@ -1776,6 +1857,33 @@ export const translations = {
       cannotChangeClosedOffer: 'Bei geschlossenem Angebot nicht änderbar',
       totalPurchase: 'Gesamteinkauf',
       totalSell: 'Gesamtverkauf',
+      allocationTitle: 'Zimmer zugewiesen',
+      allocationHeader: 'Zimmer zugewiesen: {allocated} von {requested}',
+      allocationPerfect: 'Alle Zimmer zugewiesen',
+      allocationRemaining: '{n} Zimmer verbleibend',
+      allocationRemainingHint: '{n} Zimmer verbleibend — bitte weitere Hotels hinzufügen oder Zuweisungen erhöhen',
+      allocationOver: '⚠ Übermäßig zugewiesen um {n} Zimmer — bitte überprüfen',
+      allocationShowBreakdown: 'Aufschlüsselung pro Zimmertyp anzeigen',
+      allocationHideBreakdown: 'Aufschlüsselung pro Zimmertyp ausblenden',
+      allocationColRoomType: 'Zimmertyp',
+      allocationColRequested: 'Angefragt',
+      allocationColAllocated: 'Zugewiesen',
+      allocationColRemaining: 'Verbleibend',
+      allocationRowTotal: 'Gesamt',
+      allocationEmpty: 'Bitte ein Hotel hinzufügen, um Zimmer zuzuweisen.',
+      qtyDecrement: 'Menge verringern',
+      qtyIncrement: 'Menge erhöhen',
+      qtyMaxTooltip: 'Maximale Lieferanten-Verfügbarkeit für diesen Zimmertyp erreicht',
+      qtyCappedNote: 'Gedeckelt bei {maxQty} (Lieferanten-Maximum)',
+      qtySupplierHint: '{supplier} · max. {maxQty}',
+      qtySupplierMore: '+{n} weitere',
+      qtyMaxHintNoSupplier: 'max. {maxQty}',
+      qtySupplierTooltip: 'Zimmer zugewiesen von {supplier} — bis zu {maxQty} verfügbar',
+      qtySupplierBreakdownTooltip: 'Zimmerverfügbarkeit pro Lieferant',
+      qtyNotAllocated: 'Nicht zugewiesen',
+      qtyUpdated: 'Zimmeranzahl aktualisiert',
+      qtyUpdateFailed: 'Aktualisierung fehlgeschlagen — bitte erneut versuchen',
+      readOnlyBanner: 'Dieses Angebot kann nicht mehr bearbeitet werden.',
       calcShow: 'Berechnung anzeigen',
       calcHide: 'Berechnung ausblenden',
       calcTitle: 'So wurde dies berechnet',
@@ -2809,10 +2917,13 @@ export const translations = {
       newSupplier: 'Neuer Lieferant',
       editSupplier: 'Lieferant bearbeiten',
       maxPerBooking: 'MAX. PRO BUCHUNG',
+      maxRoomsUnlimitedTooltip: 'Unbegrenzt — keine Obergrenze für Zimmer dieses Lieferanten',
       actions: 'AKTIONEN',
       delete: 'Löschen',
-      deleteTitle: 'Lieferant löschen?',
-      deleteMessage: '„{name}" ({code}) löschen? Dadurch wird das Zimmerlimit entfernt — der Lieferant verwendet dann die Standardobergrenze.',
+      deleteTitle: '{name} löschen?',
+      deleteMessage: 'Der Lieferant und alle seine Einstellungen (Zimmerlimit, Kontocode, Notizen) werden dauerhaft aus dem System entfernt.',
+      deleteTemporaryHint: 'Wenn Sie diesen Lieferanten nur vorübergehend deaktivieren möchten, verwenden Sie stattdessen den Aktivierungs-/Deaktivierungs-Schalter — dieser bewahrt die Einstellungen, sodass Sie ihn später wieder aktivieren können.',
+      deletePermanent: 'Dauerhaft löschen',
       cancel: 'Abbrechen',
       save: 'Speichern',
       create: 'Erstellen',
@@ -2826,6 +2937,27 @@ export const translations = {
       supplierCreated: 'Lieferant hinzugefügt',
       supplierDeleted: 'Lieferant gelöscht',
       saveFailed: 'Lieferant konnte nicht gespeichert werden',
+      status: 'Status',
+      enable: 'Aktivieren',
+      disable: 'Deaktivieren',
+      ariaEnable: '{name} aktivieren',
+      ariaDisable: '{name} deaktivieren',
+      supplierEnabled: '{name} aktiviert — wird in zukünftigen Suchen angezeigt',
+      supplierDisabled: '{name} deaktiviert — wird in zukünftigen Suchen nicht angezeigt',
+      supplierToggleFailed: 'Aktualisierung von {name} fehlgeschlagen — bitte erneut versuchen',
+      summary: '{total} Lieferanten — {enabled} aktiviert, {disabled} deaktiviert',
+      allDisabledWarning: 'Warnung: Kein Lieferant ist aktiviert — alle zukünftigen Suchen werden keine Hotels zurückgeben.',
+      priority: 'Priorität',
+      priorityHigh: 'Hoch',
+      priorityMedium: 'Mittel',
+      priorityLow: 'Niedrig',
+      priorityAvoid: 'Vermeiden',
+      priorityHeaderTooltip: 'Lieferanten mit höherer Priorität werden bei der Hotelsuche zuerst ausgewählt. Innerhalb derselben Stufe gewinnt der günstigste Lieferant.',
+      priorityAriaLabel: 'Priorität für {name} festlegen',
+      priorityUpdated: '{name} Priorität auf {level} gesetzt — wird bei der nächsten Suche angewendet',
+      priorityUpdateFailed: 'Priorität konnte nicht aktualisiert werden — bitte erneut versuchen',
+      priorityBreakdown: 'HOCH: {high} · MITTEL: {medium} · NIEDRIG: {low} · VERMEIDEN: {avoid}',
+      allAvoidWarning: 'Alle Lieferanten auf VERMEIDEN gesetzt — Suchen verwenden sie nur als letzte Option.',
     },
   },
 } as const;

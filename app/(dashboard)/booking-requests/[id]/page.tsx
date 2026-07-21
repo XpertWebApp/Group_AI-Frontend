@@ -37,6 +37,7 @@ import { Button } from '@/components/ui/Button';
 import { RichTextEditor } from '@/components/ui/RichTextEditor';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/Badge';
 import { HotelName } from '@/components/ui/HotelName';
+import { QtyStepper } from '@/components/ui/QtyStepper';
 import { AddServiceModal } from '@/components/forms/AddServiceModal';
 import { EditRequestModal } from '@/components/forms/EditRequestModal';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
@@ -128,6 +129,100 @@ function formatPhone(code: string | null | undefined, num: string | null | undef
   if (!num) return '—';
   if (code) return `${code} ${num}`;
   return num;
+}
+
+/**
+ * Compose the muted hint rendered below each QtyStepper. Shows staff
+ * which supplier(s) the rooms come from and how many each provides
+ * so they see the max at a glance and can safely bump the stepper.
+ *
+ * Preference order (per-row `supplierBreakdown` from Neha's
+ * 2026-07-15 Manual Room Split contract wins over hotel-level):
+ *  1. Row `supplierBreakdown` present:
+ *     - 1 supplier:      "HBA · max 6"
+ *     - 2 suppliers:     "HBA 4 · EANRP 2 · max 6"
+ *     - 3+ suppliers:    "HBA 4 · EANRP 2 · +N more · max 12"
+ *     Multi-supplier variants carry the full breakdown in the tooltip.
+ *  2. Fallback to hotel-level supplierCode + maxQty (legacy proposals
+ *     or hotels added before the split contract shipped):
+ *     - both present:    "HBA · max 6"
+ *     - code only:       "HBA"
+ *     - max only:        "max 6"
+ *  3. Neither → null.
+ *
+ * Consumer (QtyStepper) applies `whitespace-nowrap` so multi-supplier
+ * labels stay on one line and don't stretch the row height.
+ */
+function buildSupplierHint(
+  hotelSupplierCode: string | null | undefined,
+  maxQty: number | undefined,
+  supplierBreakdown: Array<{ supplierCode: string; rooms: number }> | undefined,
+  tOffer: {
+    qtySupplierHint: string;
+    qtySupplierMore: string;
+    qtyMaxHintNoSupplier: string;
+    qtySupplierTooltip: string;
+    qtySupplierBreakdownTooltip: string;
+  },
+): React.ReactNode {
+  const validBreakdown = (supplierBreakdown ?? []).filter(
+    (s) => s && typeof s.supplierCode === 'string' && typeof s.rooms === 'number' && s.rooms > 0,
+  );
+
+  if (validBreakdown.length > 0) {
+    const totalRooms = validBreakdown.reduce((sum, s) => sum + s.rooms, 0);
+    const tooltipDetail = validBreakdown.map((s) => `${s.supplierCode} ${s.rooms}`).join(' · ');
+    const tooltip = `${tOffer.qtySupplierBreakdownTooltip}: ${tooltipDetail}`;
+
+    if (validBreakdown.length === 1) {
+      const only = validBreakdown[0];
+      return (
+        <span
+          title={tOffer.qtySupplierTooltip
+            .replace('{supplier}', only.supplierCode)
+            .replace('{maxQty}', String(totalRooms))}
+        >
+          {tOffer.qtySupplierHint
+            .replace('{supplier}', only.supplierCode)
+            .replace('{maxQty}', String(totalRooms))}
+        </span>
+      );
+    }
+
+    // Multi-supplier — two biggest visible, collapse the rest to "+N more".
+    const sorted = [...validBreakdown].sort((a, b) => b.rooms - a.rooms);
+    const visible = sorted.slice(0, 2);
+    const hiddenCount = sorted.length - visible.length;
+    const parts = visible.map((s) => `${s.supplierCode} ${s.rooms}`);
+    if (hiddenCount > 0) {
+      parts.push(tOffer.qtySupplierMore.replace('{n}', String(hiddenCount)));
+    }
+    const label = `${parts.join(' · ')} · ${tOffer.qtyMaxHintNoSupplier.replace('{maxQty}', String(totalRooms))}`;
+    return <span title={tooltip}>{label}</span>;
+  }
+
+  // Fallback path — hotel-level supplierCode + maxQty.
+  const code = hotelSupplierCode?.trim();
+  const hasSupplier = !!code;
+  const hasMax = typeof maxQty === 'number';
+  if (!hasSupplier && !hasMax) return null;
+  if (hasSupplier && hasMax) {
+    return (
+      <span
+        title={tOffer.qtySupplierTooltip
+          .replace('{supplier}', code)
+          .replace('{maxQty}', String(maxQty))}
+      >
+        {tOffer.qtySupplierHint
+          .replace('{supplier}', code)
+          .replace('{maxQty}', String(maxQty))}
+      </span>
+    );
+  }
+  if (!hasSupplier && hasMax) {
+    return tOffer.qtyMaxHintNoSupplier.replace('{maxQty}', String(maxQty));
+  }
+  return code;
 }
 
 function StarRating({ rating }: { rating: number }) {
@@ -1406,6 +1501,27 @@ export default function RequestDetailPage() {
                   </Button>
                 </div>
 
+                {/* Read-only banner — proposal is past draft. Per handover
+                    2026-07-15 §8: BE returns 409 PROPOSAL_NOT_MODIFIABLE on
+                    edit attempts, so we pre-empt on FE. Applies to sent /
+                    approved / declined / cancelled / completed states. */}
+                {(() => {
+                  const status = (proposal?.status ?? request.status).toLowerCase();
+                  const isNonDraft = status !== 'draft' && hotels.length > 0;
+                  if (!isNonDraft) return null;
+                  return (
+                    <div
+                      className="flex items-start gap-2.5 p-3 mb-4 rounded-[12px] animate-sidebar-fade-up"
+                      style={{ background: '#F7F7F7', border: '1px solid #E6EAF0' }}
+                    >
+                      <Lock className="w-4 h-4 mt-0.5 text-sett-text-secondary shrink-0" aria-hidden />
+                      <span className="font-montserrat text-[13px] leading-snug text-sett-text-secondary">
+                        {t.offer.readOnlyBanner}
+                      </span>
+                    </div>
+                  );
+                })()}
+
                 {hotels.length === 0 ? (
                   <div
                     className="bg-sett-card rounded-card border border-sett-border p-6 text-center animate-sidebar-fade-up"
@@ -2389,7 +2505,7 @@ function MarkupDropdown({
 
 /* ─────────────── Hotel Card ─────────────── */
 
-type RoomData = Record<string, { net?: number; sell?: number; qty?: number; nights?: number }>;
+type RoomData = Record<string, { net?: number; sell?: number; qty?: number; nights?: number; maxQty?: number; supplierBreakdown?: Array<{ supplierCode: string; rooms: number }> }>;
 
 function HotelCard({
   hotel,
@@ -2452,7 +2568,8 @@ function HotelCard({
 
   const persistPricing = useCallback(
     (updatedRooms: RoomData) => {
-      // Debounce API calls by 800ms
+      // Debounce API calls by 400ms per handover 2026-07-15 §8 (rapid
+      // `+/-` clicks collapse into one PATCH with the settled value).
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = setTimeout(async () => {
         setSaving(true);
@@ -2466,14 +2583,33 @@ function HotelCard({
           lastSavedRoomsRef.current = updatedRooms;
           onPricingUpdate(hotel.id, updatedHotel);
         } catch {
-          // Revert on failure
+          // Revert on failure — restore the last successfully-saved state.
           setLocalRooms(lastSavedRoomsRef.current);
+          toast.error(t.offer.qtyUpdateFailed);
         } finally {
           setSaving(false);
         }
-      }, 800);
+      }, 400);
     },
-    [proposalId, hotel.id, hotel.currency, computeTotalPrice, onPricingUpdate]
+    [proposalId, hotel.id, hotel.currency, computeTotalPrice, onPricingUpdate, t]
+  );
+
+  const handleQtyChange = useCallback(
+    (roomType: string, newQty: number) => {
+      setLocalRooms((prev) => {
+        const detail = prev[roomType];
+        if (!detail) return prev;
+        const clamped = Math.max(0, Math.floor(newQty));
+        if (clamped === detail.qty) return prev;
+        const updated = {
+          ...prev,
+          [roomType]: { ...detail, qty: clamped },
+        };
+        persistPricing(updated);
+        return updated;
+      });
+    },
+    [persistPricing],
   );
 
   const handleMarkupChange = useCallback(
@@ -2516,6 +2652,12 @@ function HotelCard({
     ? hotel.includedInTotal === true
     : hotel.includedInTotal !== false;
   const canToggle = offerCount > 0 && !['declined', 'cancelled', 'completed'].includes(proposalStatus.toLowerCase());
+
+  // Editable only in draft — anything past send is locked per handover
+  // 2026-07-15 §8 ("The BE will return 409 PROPOSAL_NOT_MODIFIABLE"). We
+  // pre-empt on the FE so staff never see the 409 for a click that had
+  // no chance of succeeding.
+  const isReadOnly = !['draft'].includes(proposalStatus.toLowerCase());
 
   const includeTooltip = !canToggle
     ? t.offer.cannotChangeClosedOffer
@@ -2756,7 +2898,7 @@ function HotelCard({
                   <th className="text-left text-label text-sett-text-accent uppercase tracking-wide px-4 py-2 font-medium">
                     {t.offer.sell} &euro;
                   </th>
-                  <th className="text-right text-label text-sett-text-accent uppercase tracking-wide px-4 py-2 font-medium">
+                  <th className="text-center text-label text-sett-text-accent uppercase tracking-wide px-4 py-2 font-medium">
                     {t.offer.qty}
                   </th>
                   <th className="text-right text-label text-sett-text-accent uppercase tracking-wide px-4 py-2 font-medium">
@@ -2771,15 +2913,37 @@ function HotelCard({
                 {roomEntries.map(([type, detail]) => {
                   const net = Number(detail.net ?? 0);
                   const sell = Number(detail.sell ?? 0);
-                  const qty = detail.qty ?? 1;
+                  const qty = detail.qty ?? 0;
                   const nights = detail.nights ?? 1;
+                  const maxQty = typeof detail.maxQty === 'number' ? detail.maxQty : undefined;
                   // Only compute markup when net is meaningful (≥ 0.10) to avoid huge % from near-zero net prices
                   const markup = net >= 0.10 ? ((sell - net) / net) * 100 : 0;
                   const total = sell * qty * nights;
+                  // Zero-qty rows stay visible per handover §3.4 — muted
+                  // text + "Not allocated" subtitle. Staff can still
+                  // increment back up via the stepper.
+                  const isZeroQty = qty === 0;
                   return (
-                    <tr key={type} className="border-b border-sett-border last:border-0">
-                      <td className="px-4 py-2.5 text-body text-sett-text-primary">{getRoomLabel(type, detail, t.addHotel)}</td>
-                      <td className="px-4 py-2.5 text-body text-sett-text-primary text-right">
+                    <tr
+                      key={type}
+                      className={cn(
+                        'border-b border-sett-border last:border-0',
+                        isZeroQty && 'bg-[#F7F7F7]/40',
+                      )}
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="flex flex-col">
+                          <span className={cn('text-body', isZeroQty ? 'text-sett-text-accent' : 'text-sett-text-primary')}>
+                            {getRoomLabel(type, detail, t.addHotel)}
+                          </span>
+                          {isZeroQty && (
+                            <span className="text-caption italic text-sett-text-accent mt-0.5">
+                              {t.offer.qtyNotAllocated}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className={cn('px-4 py-2.5 text-body text-right', isZeroQty ? 'text-sett-text-accent' : 'text-sett-text-primary')}>
                         {formatPriceEU(net)}
                       </td>
                       <td className="px-4 py-2.5 text-right">
@@ -2793,16 +2957,34 @@ function HotelCard({
                             const val = parseFloat(e.target.value.replace(/\./g, '').replace(/,/g, '.'));
                             if (!isNaN(val) && val >= net) handleSellChange(type, val);
                           }}
-                          className="w-20 px-1.5 py-0.5 border border-sett-border rounded text-body text-sett-text-primary text-right focus:border-sett-primary focus:outline-none bg-white"
+                          disabled={isReadOnly}
+                          className={cn(
+                            'w-20 px-1.5 py-0.5 border border-sett-border rounded text-body text-right bg-white focus:border-sett-primary focus:outline-none',
+                            isReadOnly ? 'text-sett-text-accent cursor-not-allowed' : 'text-sett-text-primary',
+                          )}
                         />
                       </td>
-                      <td className="px-4 py-2.5 text-body text-sett-text-primary text-right">
-                        {qty}
+                      <td className="px-4 py-2.5">
+                        <div className="flex justify-center">
+                          <QtyStepper
+                            value={qty}
+                            onChange={(next) => handleQtyChange(type, next)}
+                            min={0}
+                            max={maxQty}
+                            disabled={isReadOnly}
+                            ariaLabel={`${getRoomLabel(type, detail, t.addHotel)} quantity`}
+                            decrementLabel={t.offer.qtyDecrement}
+                            incrementLabel={t.offer.qtyIncrement}
+                            maxTooltip={t.offer.qtyMaxTooltip}
+                            cappedNoteTemplate={t.offer.qtyCappedNote}
+                            hint={buildSupplierHint(hotel.supplierCode, maxQty, detail.supplierBreakdown, t.offer)}
+                          />
+                        </div>
                       </td>
-                      <td className="px-4 py-2.5 text-body text-sett-text-primary text-right">
+                      <td className={cn('px-4 py-2.5 text-body text-right tabular-nums', isZeroQty ? 'text-sett-text-accent' : 'text-sett-text-primary')}>
                         {nights}
                       </td>
-                      <td className="px-4 py-2.5 text-body text-sett-primary text-right font-semibold">
+                      <td className={cn('px-4 py-2.5 text-body text-right font-semibold tabular-nums', isZeroQty ? 'text-sett-text-accent' : 'text-sett-primary')}>
                         {formatPriceEU(total)}
                       </td>
                     </tr>
@@ -2816,17 +2998,28 @@ function HotelCard({
             {roomEntries.map(([type, detail]) => {
               const net = Number(detail.net ?? 0);
               const sell = Number(detail.sell ?? 0);
-              const qty = detail.qty ?? 1;
+              const qty = detail.qty ?? 0;
               const nights = detail.nights ?? 1;
+              const maxQty = typeof detail.maxQty === 'number' ? detail.maxQty : undefined;
               const markup = net >= 0.10 ? ((sell - net) / net) * 100 : 0;
               const total = sell * qty * nights;
+              const isZeroQty = qty === 0;
               return (
-                <div key={type} className="p-3 space-y-2">
-                  <p className="text-body font-medium text-sett-text-primary">{getRoomLabel(type, detail, t.addHotel)}</p>
+                <div key={type} className={cn('p-3 space-y-2', isZeroQty && 'bg-[#F7F7F7]/40')}>
+                  <div className="flex flex-col">
+                    <p className={cn('text-body font-medium', isZeroQty ? 'text-sett-text-accent' : 'text-sett-text-primary')}>
+                      {getRoomLabel(type, detail, t.addHotel)}
+                    </p>
+                    {isZeroQty && (
+                      <span className="text-caption italic text-sett-text-accent">
+                        {t.offer.qtyNotAllocated}
+                      </span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-3 gap-2 text-sm">
                     <div>
                       <span className="text-sett-text-accent uppercase tracking-wide text-[11px] font-semibold">{t.offer.net}</span>
-                      <p className="text-sett-text-primary mt-0.5">{formatPriceEU(net)}</p>
+                      <p className={cn('mt-0.5', isZeroQty ? 'text-sett-text-accent' : 'text-sett-text-primary')}>{formatPriceEU(net)}</p>
                     </div>
                     <div>
                       <span className="text-sett-text-accent uppercase tracking-wide text-[11px] font-semibold">{t.offer.markup}</span>
@@ -2844,21 +3037,39 @@ function HotelCard({
                             const val = parseFloat(e.target.value.replace(/\./g, '').replace(/,/g, '.'));
                             if (!isNaN(val) && val >= net) handleSellChange(type, val);
                           }}
-                          className="w-full max-w-[80px] px-1.5 py-0.5 border border-sett-border rounded text-body text-sett-text-primary text-right focus:border-sett-primary focus:outline-none bg-white"
+                          disabled={isReadOnly}
+                          className={cn(
+                            'w-full max-w-[80px] px-1.5 py-0.5 border border-sett-border rounded text-body text-right bg-white focus:border-sett-primary focus:outline-none',
+                            isReadOnly ? 'text-sett-text-accent cursor-not-allowed' : 'text-sett-text-primary',
+                          )}
                         />
                       </div>
                     </div>
                     <div>
                       <span className="text-sett-text-accent uppercase tracking-wide text-[11px] font-semibold">{t.offer.qty}</span>
-                      <p className="text-sett-text-primary mt-0.5">{qty}</p>
+                      <div className="mt-0.5">
+                        <QtyStepper
+                          value={qty}
+                          onChange={(next) => handleQtyChange(type, next)}
+                          min={0}
+                          max={maxQty}
+                          disabled={isReadOnly}
+                          ariaLabel={`${getRoomLabel(type, detail, t.addHotel)} quantity`}
+                          decrementLabel={t.offer.qtyDecrement}
+                          incrementLabel={t.offer.qtyIncrement}
+                          maxTooltip={t.offer.qtyMaxTooltip}
+                          cappedNoteTemplate={t.offer.qtyCappedNote}
+                          hint={buildSupplierHint(hotel.supplierCode, maxQty, detail.supplierBreakdown, t.offer)}
+                        />
+                      </div>
                     </div>
                     <div>
                       <span className="text-sett-text-accent uppercase tracking-wide text-[11px] font-semibold">{t.offer.nights}</span>
-                      <p className="text-sett-text-primary mt-0.5">{nights}</p>
+                      <p className={cn('mt-0.5 tabular-nums', isZeroQty ? 'text-sett-text-accent' : 'text-sett-text-primary')}>{nights}</p>
                     </div>
                     <div>
                       <span className="text-sett-text-accent uppercase tracking-wide text-[11px] font-semibold">{t.offer.amount}</span>
-                      <p className="text-sett-primary font-semibold mt-0.5">{formatPriceEU(total)}</p>
+                      <p className={cn('font-semibold mt-0.5 tabular-nums', isZeroQty ? 'text-sett-text-accent' : 'text-sett-primary')}>{formatPriceEU(total)}</p>
                     </div>
                   </div>
                 </div>

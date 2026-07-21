@@ -91,6 +91,21 @@ export interface PoliciesSettings {
 }
 
 /* ── Supplier Limits ── */
+
+/**
+ * Allocation priority for a supplier. Mapped to Oliver's request
+ * (Neha's 2026-07-17 handover):
+ *  - HIGH   = "push"      (HyperGuest, Roibos) — picked first
+ *  - MEDIUM = "preferred" (Expedia, SNH, DOTW) — default
+ *  - LOW    = "careful"   (HotelBeds, GoGlobal, RoomsXML) — capped
+ *  - AVOID  = "avoid"     (TALE, Mideast, POW) — last resort
+ *
+ * Tie-break within a tier is cheapest-first. Priority is strict —
+ * HIGH always wins over MEDIUM regardless of price. BE returns
+ * the field always populated (never null); FE treats it likewise.
+ */
+export type SupplierPriority = 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID';
+
 export interface SupplierLimit {
   id: string;
   supplierCode: string;
@@ -98,6 +113,7 @@ export interface SupplierLimit {
   accCode: string | null;
   maxRooms: number;
   groupsAllowed: boolean;
+  priority: SupplierPriority;
   notes: string | null;
   updatedAt: string;
   createdAt: string;
@@ -189,6 +205,7 @@ export const settingsApi = {
       accCode?: string | null;
       maxRooms?: number;
       groupsAllowed?: boolean;
+      priority?: SupplierPriority;
       notes?: string | null;
     },
   ) => {
@@ -204,6 +221,7 @@ export const settingsApi = {
     accCode?: string | null;
     maxRooms?: number;
     groupsAllowed?: boolean;
+    priority?: SupplierPriority;
     notes?: string | null;
   }) => {
     const { data } = await apiClient.post<{ data: SupplierLimit }>(

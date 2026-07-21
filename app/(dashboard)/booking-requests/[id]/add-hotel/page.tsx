@@ -22,6 +22,7 @@ import { PageLoader } from '@/components/ui/Loader';
 import { StarRating } from '@/components/ui/StarRating';
 import { HotelDetailModal } from '@/components/ui/HotelDetailModal';
 import { HotelName } from '@/components/ui/HotelName';
+import { PRIORITY_STYLES } from '@/components/ui/PrioritySelect';
 import { ImageLightbox } from '@/components/ui/ImageLightbox';
 import { ModalOverlay } from '@/components/ui/ModalOverlay';
 import { requestsApi } from '@/lib/api/requests';
@@ -1541,7 +1542,7 @@ export default function AddHotelPage() {
         return Math.round(net * (1 + settingsDefaultMarkup / 100) * 100) / 100;
       };
 
-      const rooms: Record<string, { net: number; sell: number; qty: number; nights: number }> = {};
+      const rooms: Record<string, { net: number; sell: number; qty: number; nights: number; maxQty?: number }> = {};
       let totalPrice = 0;
       if (hotel.perTypeAllocations && hotel.perTypeAllocations.length > 0) {
         hotel.perTypeAllocations.forEach((alloc) => {
@@ -1561,7 +1562,14 @@ export default function AddHotelPage() {
             ? settingsSell
             : (match?.sellPricePerRoomPerNight ?? hotelLevelSell);
           const qty = alloc.roomsAllocated;
-          rooms[alloc.roomType] = { net: rowNet, sell: rowSell, qty, nights };
+          // maxQty per handover 2026-07-15 §4 — supplier's own reported
+          // available room count for this type. Used by the manual-split
+          // QtyStepper as the upper bound on the `+` button and typed
+          // input. `match.rooms` is the supplier's raw availability
+          // count for this type; if absent, we don't cap (older cached
+          // rows fall back to unlimited per doc).
+          const maxQty = typeof match?.rooms === 'number' ? match.rooms : undefined;
+          rooms[alloc.roomType] = { net: rowNet, sell: rowSell, qty, nights, ...(maxQty != null ? { maxQty } : {}) };
           totalPrice += rowSell * qty * nights;
         });
       } else {
@@ -1577,6 +1585,21 @@ export default function AddHotelPage() {
       // Get tid from supplierSplit if available
       const tid = hotel.supplierSplit?.[0]?.tid || hotel.bestOption?.tid || '';
       const supplierCode = hotel.supplierSplit?.[0]?.supplierCode || hotel.bestOption?.supplierCode || '';
+
+      // Per-type supplier availability, sent verbatim per Neha's
+      // 2026-07-15 Manual Room Split follow-up contract. BE groups by
+      // `roomType` and writes `supplierBreakdown` + `maxQty` into each
+      // `rooms.<type>` object before persisting; strips the top-level
+      // field. Filter down to the trio BE reads — the search response's
+      // entries carry other fields (tid, sessionId, mealName, etc)
+      // that would only bloat the payload.
+      const supplierSplitPayload = (hotel.supplierSplit ?? [])
+        .filter((s) => typeof s?.roomType === 'string' && typeof s?.supplierCode === 'string' && typeof s?.rooms === 'number')
+        .map((s) => ({
+          roomType: String(s.roomType),
+          supplierCode: String(s.supplierCode),
+          rooms: Number(s.rooms),
+        }));
 
       await proposalsApi.addHotel(proposalId, {
         hotelCode: hotel.hotelCode,
@@ -1597,6 +1620,7 @@ export default function AddHotelPage() {
         // Persist the SETTHub deep link so the request summary page can make
         // the hotel name clickable later.
         sethubDetailsUrl: hotel.sethubDetailsUrl ?? null,
+        ...(supplierSplitPayload.length > 0 ? { supplierSplit: supplierSplitPayload } : {}),
       });
 
       setAddedHotels((prev) => new Set(prev).add(hotel.hotelCode));
@@ -3458,21 +3482,30 @@ function HotelResultCard({
   // HBA), so we sum rooms per (roomType, supplierCode) instead of collapsing
   // to a single representative like `splitByRoomType` above.
   const suppliersByRoomType = (() => {
-    const bucket = new Map<string, Map<string, number>>();
+    // Per-supplier per-room-type room count + priority (Neha 2026-07-17).
+    // We aggregate rooms across duplicate (roomType, supplier) entries
+    // and keep the priority from whichever entry carries it — the same
+    // supplierCode has one canonical priority per BE contract, so first-
+    // seen is safe. Absence = undefined (older cached responses).
+    const bucket = new Map<string, Map<string, { rooms: number; priority?: 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID' }>>();
     for (const s of hotel.supplierSplit ?? []) {
       const key = String(s.roomType ?? '').toLowerCase();
       if (!key) continue;
       const code = s.supplierCode || '—';
-      const inner = bucket.get(key) ?? new Map<string, number>();
-      inner.set(code, (inner.get(code) ?? 0) + (typeof s.rooms === 'number' ? s.rooms : 0));
+      const inner = bucket.get(key) ?? new Map<string, { rooms: number; priority?: 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID' }>();
+      const prev = inner.get(code);
+      inner.set(code, {
+        rooms: (prev?.rooms ?? 0) + (typeof s.rooms === 'number' ? s.rooms : 0),
+        priority: prev?.priority ?? s.priority,
+      });
       bucket.set(key, inner);
     }
-    const out = new Map<string, Array<{ supplierCode: string; rooms: number }>>();
+    const out = new Map<string, Array<{ supplierCode: string; rooms: number; priority?: 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID' }>>();
     Array.from(bucket.entries()).forEach(([k, inner]) => {
       out.set(
         k,
         Array.from(inner.entries())
-          .map(([supplierCode, rooms]) => ({ supplierCode, rooms }))
+          .map(([supplierCode, v]) => ({ supplierCode, rooms: v.rooms, priority: v.priority }))
           .sort((a, b) => b.rooms - a.rooms),
       );
     });
@@ -3535,16 +3568,33 @@ function HotelResultCard({
               <span className="font-semibold tabular-nums text-sett-text-primary">{total}</span>
             </div>
             <div className="flex flex-wrap items-center gap-1">
-              {list.map((s) => (
-                <span
-                  key={s.supplierCode}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-sett-fill border border-sett-border/60 text-[11px] font-semibold text-sett-text-secondary tabular-nums"
-                >
-                  {s.supplierCode}
-                  <span className="text-sett-text-accent">·</span>
-                  {s.rooms}
-                </span>
-              ))}
+              {list.map((s) => {
+                // Priority dot per Neha 2026-07-17 §4 — colour matches
+                // the same tier tokens the Settings→Suppliers chip uses,
+                // so admins see one consistent visual language across
+                // both surfaces. Absent priority means the search
+                // response predates the field; we omit the dot rather
+                // than defaulting to a colour that could mislead.
+                const priorityStyle = s.priority ? PRIORITY_STYLES[s.priority] : null;
+                return (
+                  <span
+                    key={s.supplierCode}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-sett-fill border border-sett-border/60 text-[11px] font-semibold text-sett-text-secondary tabular-nums"
+                    title={s.priority ? `${s.supplierCode} — ${s.priority}` : undefined}
+                  >
+                    {priorityStyle && (
+                      <span
+                        aria-hidden
+                        className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ background: priorityStyle.dot }}
+                      />
+                    )}
+                    {s.supplierCode}
+                    <span className="text-sett-text-accent">·</span>
+                    {s.rooms}
+                  </span>
+                );
+              })}
             </div>
           </div>
         )}
@@ -3605,11 +3655,27 @@ function HotelResultCard({
       )}
     >
       {/* ── Top section: Image + Hotel Details + Action ── */}
-      <div className="flex flex-col sm:flex-row gap-4 sm:gap-5">
+      {/* items-start on the flex row so the image column doesn't stretch
+          vertically to match a tall right column. Without it, cards with
+          large room tables ended up with 500-700px tall images visibly
+          "elongated" via object-cover — designed as an identifier, not a
+          reading experience. With items-start (+ self-start on the image
+          column below for extra safety), the image keeps its aspect-video
+          height and pins to the top of the card; the right column grows
+          independently. Mobile is unchanged: sm:flex-row means the parent
+          is a column stack below sm, so items-start has no effect there. */}
+      <div className="flex flex-col sm:flex-row sm:items-start gap-4 sm:gap-5">
         {/* ── Hotel Image ── */}
         <div
           className={cn(
-            'w-full sm:w-[240px] md:w-[260px] lg:w-[280px] aspect-video shrink-0 relative bg-[#F7F7F7] overflow-hidden rounded-[14px] border border-sett-border-light',
+            // Bumped from 240/260/280 → 280/300/320 and swapped aspect-video (16:9)
+            // for aspect-[4/3] so the image column carries proper visual weight
+            // against the tall right column (name + stars + chips + room table
+            // + calc panel + footer). Hotel photography is shot 4:3 or 3:2 —
+            // 16:9 was cropping room content off the top/bottom. New heights:
+            // sm=210px, md=225px, lg=240px (was 135/146/157). Still capped
+            // by sm:self-start so it never stretches beyond the natural ratio.
+            'w-full sm:w-[420px] md:w-[440px] lg:w-[460px] aspect-[4/3] shrink-0 sm:self-start relative bg-[#F7F7F7] overflow-hidden rounded-[14px] border border-sett-border-light',
             onImageClick ? 'cursor-pointer group' : ''
           )}
           onClick={onImageClick}
@@ -3905,7 +3971,18 @@ function HotelResultCard({
           {/* Important information (WBE EssentialInfo) — check-in/out hours,
               parking, etc. Clamped to 2 lines with a Read more/less toggle. */}
           <EssentialInfo en={hotel.essentialInfo} de={hotel.essentialInfoDe} />
+        </div>
+        {/* ↑ Right column of the identity row closes here. Room table,
+            calc panel, note banner, legacy fallback banner, and footer
+            all render OUTSIDE the top flex row so they can span the full
+            card width — the identity row (image + name/meta/chips) sits
+            above them as a 2-column band. Fixes the dead space that
+            used to sit below the fixed-height image next to a growing
+            right column. */}
+      </div>
 
+      {/* Full-width transaction band — table + calc panel + notes + footer */}
+      <div className="mt-5 pt-5 border-t border-sett-border-light">
           {/* ── Room Table (desktop) ──
               Column-width tuning for the 1280–1327px viewport range:
                 - The card sits inside the text-flex column (~660px at this
@@ -4325,7 +4402,9 @@ function HotelResultCard({
               {t.addHotel.viewDetails}
             </button>
           </div>
-        </div>
+      {/* ↑ closes the full-width transaction band opened after the
+          identity row. Two closing divs remain: this one for the
+          transaction band, and the outer card container below. */}
       </div>
     </div>
   );
