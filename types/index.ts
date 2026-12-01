@@ -225,6 +225,15 @@ export interface ProposalHotel {
   sethubDetailsUrl?: string | null;
   createdAt: string;
   includedInTotal?: boolean;
+  /** Phase 2 P1 — staff tick to hold this hotel at offer-send time (R3).
+   *  Only settable on refundable rates and only on draft proposals. */
+  holdOnSend?: boolean;
+  /** Set once the hold has been placed (after offer send). Links to the
+   *  BookingGroup that holds this hotel on option. */
+  holdGroupId?: string | null;
+  /** ISO timestamp when the option period expires. Non-null only when
+   *  `holdGroupId` is set and the group is still on option_hold. */
+  optionEndsAt?: string | null;
   /** PDF-card enrichment shipped by BE proposal endpoint
    *  (`proposals/:id` response, post-2026-06 deploy). All three fields
    *  are optional so the FE preview renders correctly before / after the

@@ -179,8 +179,22 @@ export const settingsApi = {
     const { data } = await apiClient.get<{ data: SupplierLimitsResponse }>('/settings/supplier-limits', { params });
     return data.data;
   },
-  updateSupplierLimit: async (supplierCode: string, payload: { maxRooms?: number; groupsAllowed?: boolean; notes?: string | null }) => {
-    const { data } = await apiClient.patch<{ data: SupplierLimit }>(`/settings/supplier-limits/${supplierCode}`, payload);
+  updateSupplierLimit: async (
+    supplierCode: string,
+    payload: {
+      supplierCode?: string;
+      providerName?: string;
+      accCode?: string | null;
+      maxRooms?: number;
+      groupsAllowed?: boolean;
+      notes?: string | null;
+    },
+  ) => {
+    // encode: some supplier codes contain spaces/parentheses (e.g. "AIC (XTG)").
+    const { data } = await apiClient.patch<{ data: SupplierLimit }>(
+      `/settings/supplier-limits/${encodeURIComponent(supplierCode)}`,
+      payload,
+    );
     return data.data;
   },
 

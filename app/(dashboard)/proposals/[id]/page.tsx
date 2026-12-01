@@ -44,6 +44,7 @@ export default function ProposalPage() {
   const [paymentEditOpen, setPaymentEditOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<{ type: 'hotel' | 'service'; id: string } | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [holdLoading, setHoldLoading] = useState<string | null>(null);
   // Odoo gate (§2.3) — opened reactively when the BE returns 400 ODOO_CONTACT_REQUIRED.
   // This page doesn't have direct access to the request, so we rely on the
   // BE-supplied message verbatim and route staff back to the booking-request
@@ -150,6 +151,21 @@ export default function ProposalPage() {
       p ? { ...p, services: (p.services ?? []).filter((s) => s.id !== serviceId) } : null
     );
     setRemoveTarget(null);
+  };
+
+  const handleToggleHold = async (hotelId: string, currentValue: boolean) => {
+    setHoldLoading(hotelId);
+    try {
+      const { hotel: updated } = await proposalsApi.setHoldOnSend(id, hotelId, !currentValue);
+      setProposal((p) =>
+        p ? { ...p, hotels: (p.hotels ?? []).map((h) => h.id === hotelId ? { ...h, holdOnSend: updated.holdOnSend } : h) } : null
+      );
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message;
+      toast.error(msg ?? 'Failed to update hold');
+    } finally {
+      setHoldLoading(null);
+    }
   };
 
   const handleSaveDraft = async () => {
@@ -264,32 +280,64 @@ export default function ProposalPage() {
           <p className="text-body text-sett-text-secondary py-4">No hotels added.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[500px]">
+            <table className="w-full min-w-[600px]">
               <thead>
                 <tr className="border-b border-sett-border">
                   <th className="text-left text-label text-sett-text-secondary uppercase px-4 py-3">Hotel</th>
                   <th className="text-right text-label text-sett-text-secondary uppercase px-4 py-3">Total</th>
+                  <th className="text-center text-label text-sett-text-secondary uppercase px-4 py-3" title="Tick up to 2 refundable hotels to hold at offer send (R3)">Hold</th>
                   <th className="text-left text-label text-sett-text-secondary uppercase px-4 py-3">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {(proposal.hotels ?? []).map((h) => (
-                  <tr key={h.id} className="border-b border-sett-border last:border-0">
-                    <td className="px-4 py-3 text-body">{h.hotelName ?? h.hotelCode}</td>
-                    <td className="px-4 py-3 text-body text-right">{h.currency} {Number(h.totalPrice).toFixed(2)}</td>
-                    <td className="px-4 py-3">
-                      {!isLocked && (
-                        <button
-                          type="button"
-                          onClick={() => setRemoveTarget({ type: 'hotel', id: h.id })}
-                          className="text-body text-sett-destructive hover:underline"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {(proposal.hotels ?? []).map((h) => {
+                  const heldCount = (proposal.hotels ?? []).filter((x) => x.holdOnSend).length;
+                  const canTick = !isLocked && !isSent && (h.freeCancellation === true) && (h.holdOnSend || heldCount < 2);
+                  const holdingDisabledReason = isSent ? 'Offer already sent'
+                    : isLocked ? 'Proposal is locked'
+                    : h.freeCancellation === false ? 'Non-refundable rate — cannot hold'
+                    : !h.holdOnSend && heldCount >= 2 ? 'Maximum 2 hotels already marked for hold'
+                    : null;
+                  return (
+                    <tr key={h.id} className="border-b border-sett-border last:border-0">
+                      <td className="px-4 py-3 text-body">
+                        {h.hotelName ?? h.hotelCode}
+                        {h.holdGroupId && (
+                          <span className="ml-2 text-xs font-medium text-sett-primary">● Held</span>
+                        )}
+                        {h.holdGroupId && h.optionEndsAt && (
+                          <span className="block text-xs text-sett-text-secondary mt-0.5">
+                            Option expires {new Date(h.optionEndsAt).toLocaleString()}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-body text-right">{h.currency} {Number(h.totalPrice).toFixed(2)}</td>
+                      <td className="px-4 py-3 text-center">
+                        <span title={holdingDisabledReason ?? (h.holdOnSend ? 'Remove hold' : 'Mark for hold at send')}>
+                          <input
+                            type="checkbox"
+                            checked={!!h.holdOnSend}
+                            disabled={!canTick || holdLoading === h.id}
+                            onChange={() => handleToggleHold(h.id, !!h.holdOnSend)}
+                            className="w-4 h-4 accent-sett-primary cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                            aria-label={`Hold ${h.hotelName ?? h.hotelCode} at send`}
+                          />
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        {!isLocked && !isSent && (
+                          <button
+                            type="button"
+                            onClick={() => setRemoveTarget({ type: 'hotel', id: h.id })}
+                            className="text-body text-sett-destructive hover:underline"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

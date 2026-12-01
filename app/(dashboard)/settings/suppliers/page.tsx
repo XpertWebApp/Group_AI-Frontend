@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Search, SquarePen } from 'lucide-react';
+import { ArrowLeft, Search, SquarePen, Check, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Header } from '@/components/layout/Header';
 import { useLanguage } from '@/lib/i18n/LanguageContext';
@@ -20,6 +20,14 @@ export default function SupplierLimitsPage() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // Draft values while a row is in edit mode (Supplier Code, Provider Name, ACC Code, No of Rooms).
+  const [editDraft, setEditDraft] = useState<{
+    supplierCode: string;
+    providerName: string;
+    accCode: string;
+    maxRooms: number;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const fetchData = useCallback(async (p: number, q: string) => {
     setLoading(true);
@@ -38,13 +46,56 @@ export default function SupplierLimitsPage() {
     fetchData(page, search);
   }, [page, search, fetchData]);
 
-  const handleUpdate = async (supplier: SupplierLimit, field: string, value: number | boolean | string | null) => {
+  const startEdit = (supplier: SupplierLimit) => {
+    setEditingId(supplier.id);
+    setEditDraft({
+      supplierCode: supplier.supplierCode,
+      providerName: supplier.providerName,
+      accCode: supplier.accCode ?? '',
+      maxRooms: supplier.maxRooms,
+    });
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditDraft(null);
+  };
+
+  const saveEdit = async (supplier: SupplierLimit) => {
+    if (!editDraft || saving) return;
+
+    // Build a payload of only the fields that actually changed.
+    const payload: {
+      supplierCode?: string;
+      providerName?: string;
+      accCode?: string | null;
+      maxRooms?: number;
+    } = {};
+    const newCode = editDraft.supplierCode.trim();
+    const newName = editDraft.providerName.trim();
+    const newAcc = editDraft.accCode.trim();
+
+    if (!newCode) { toast.error(t.supplierLimits.supplierCode + ' *'); return; }
+    if (!newName) { toast.error(t.supplierLimits.providerName + ' *'); return; }
+
+    if (newCode !== supplier.supplierCode) payload.supplierCode = newCode;
+    if (newName !== supplier.providerName) payload.providerName = newName;
+    if (newAcc !== (supplier.accCode ?? '')) payload.accCode = newAcc || null;
+    if (editDraft.maxRooms !== supplier.maxRooms) payload.maxRooms = editDraft.maxRooms;
+
+    if (Object.keys(payload).length === 0) { cancelEdit(); return; }
+
+    setSaving(true);
     try {
-      const updated = await settingsApi.updateSupplierLimit(supplier.supplierCode, { [field]: value });
-      setSuppliers((prev) => prev.map((s) => s.id === supplier.id ? { ...s, ...updated } : s));
+      await settingsApi.updateSupplierLimit(supplier.supplierCode, payload);
       toast.success(t.toasts.settingsSaved);
+      cancelEdit();
+      // Refetch so a renamed supplier_code (the row key) is reflected correctly.
+      fetchData(page, search);
     } catch {
       // handled by api client
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -153,37 +204,84 @@ export default function SupplierLimitsPage() {
                       <td className="px-5 font-montserrat text-[14px] font-normal leading-none uppercase text-[#1D1D1D]">
                         {(page - 1) * PAGE_LIMIT + idx + 1}
                       </td>
+                      {/* Supplier Code — editable in edit mode */}
                       <td className="px-5 font-montserrat text-[14px] font-normal leading-none text-[#1D1D1D]">
-                        {s.supplierCode}
+                        {editingId === s.id && editDraft ? (
+                          <input
+                            type="text"
+                            value={editDraft.supplierCode}
+                            onChange={(e) => setEditDraft((d) => (d ? { ...d, supplierCode: e.target.value } : d))}
+                            className="font-montserrat text-[14px] text-[#1D1D1D] focus:outline-none focus:border-sett-primary"
+                            style={{ width: 120, height: 33, borderRadius: 6, border: '1px solid #E6EAF0', padding: '8px 10px' }}
+                          />
+                        ) : (
+                          s.supplierCode
+                        )}
                       </td>
+                      {/* Provider Name — editable in edit mode */}
                       <td className="px-5 font-montserrat text-[14px] font-medium leading-none text-[#1D1D1D]">
-                        {s.providerName}
+                        {editingId === s.id && editDraft ? (
+                          <input
+                            type="text"
+                            value={editDraft.providerName}
+                            onChange={(e) => setEditDraft((d) => (d ? { ...d, providerName: e.target.value } : d))}
+                            className="font-montserrat text-[14px] text-[#1D1D1D] focus:outline-none focus:border-sett-primary"
+                            style={{ width: 180, height: 33, borderRadius: 6, border: '1px solid #E6EAF0', padding: '8px 10px' }}
+                          />
+                        ) : (
+                          s.providerName
+                        )}
                       </td>
+                      {/* ACC Code — editable in edit mode */}
                       <td className="px-5 font-montserrat text-[14px] font-normal leading-none text-[#1D1D1D]">
-                        {s.accCode || '—'}
+                        {editingId === s.id && editDraft ? (
+                          <input
+                            type="text"
+                            value={editDraft.accCode}
+                            onChange={(e) => setEditDraft((d) => (d ? { ...d, accCode: e.target.value } : d))}
+                            className="font-montserrat text-[14px] text-[#1D1D1D] focus:outline-none focus:border-sett-primary"
+                            style={{ width: 120, height: 33, borderRadius: 6, border: '1px solid #E6EAF0', padding: '8px 10px' }}
+                          />
+                        ) : (
+                          s.accCode || '—'
+                        )}
                       </td>
+                      {/* No of Rooms — editable + Save/Cancel */}
                       <td className="px-5">
                         <div className="flex items-center gap-2">
-                          {editingId === s.id ? (
-                            <input
-                              type="number"
-                              min={0}
-                              value={s.maxRooms}
-                              onChange={(e) => {
-                                const val = parseInt(e.target.value, 10);
-                                if (!isNaN(val) && val >= 0) {
-                                  setSuppliers((prev) => prev.map((x) => x.id === s.id ? { ...x, maxRooms: val } : x));
-                                }
-                              }}
-                              onBlur={(e) => {
-                                const val = parseInt(e.target.value, 10);
-                                if (!isNaN(val) && val >= 0) handleUpdate(s, 'maxRooms', val);
-                                setEditingId(null);
-                              }}
-                              autoFocus
-                              className="font-montserrat text-[14px] text-[#1D1D1D] text-center focus:outline-none"
-                              style={{ width: 80, height: 33, borderRadius: 6, border: '1px solid #E6EAF0', paddingTop: 8, paddingBottom: 8, paddingLeft: 10, paddingRight: 10 }}
-                            />
+                          {editingId === s.id && editDraft ? (
+                            <>
+                              <input
+                                type="number"
+                                min={0}
+                                value={editDraft.maxRooms}
+                                onChange={(e) => {
+                                  const val = parseInt(e.target.value, 10);
+                                  setEditDraft((d) => (d ? { ...d, maxRooms: isNaN(val) ? 0 : Math.max(0, val) } : d));
+                                }}
+                                autoFocus
+                                className="font-montserrat text-[14px] text-[#1D1D1D] text-center focus:outline-none focus:border-sett-primary"
+                                style={{ width: 80, height: 33, borderRadius: 6, border: '1px solid #E6EAF0', padding: '8px 10px' }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => saveEdit(s)}
+                                disabled={saving}
+                                title="Save"
+                                className="text-sett-primary hover:text-sett-primary/70 transition-colors disabled:opacity-40"
+                              >
+                                <Check className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelEdit}
+                                disabled={saving}
+                                title="Cancel"
+                                className="text-sett-text-accent hover:text-sett-text-primary transition-colors disabled:opacity-40"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </>
                           ) : (
                             <>
                               <div
@@ -194,7 +292,7 @@ export default function SupplierLimitsPage() {
                               </div>
                               <button
                                 type="button"
-                                onClick={() => setEditingId(s.id)}
+                                onClick={() => startEdit(s)}
                                 className="text-sett-primary hover:text-sett-primary/70 transition-colors"
                               >
                                 <SquarePen className="w-4 h-4" />

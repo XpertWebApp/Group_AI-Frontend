@@ -75,6 +75,19 @@ export const proposalsApi = {
     return data.data;
   },
 
+  async setHoldOnSend(
+    proposalId: string,
+    hotelId: string,
+    holdOnSend: boolean
+  ): Promise<{ hotel: ProposalHotel }> {
+    const { data } = await apiClient.patch<ApiResponse<{ hotel: ProposalHotel }>>(
+      `/proposals/${proposalId}/hotels/${hotelId}`,
+      { holdOnSend }
+    );
+    if (!data.success || !data.data) throw new Error(data.message || 'Failed to update hold-on-send');
+    return data.data;
+  },
+
   /**
    * Set or clear the staff cancellation-deadline override for a hotel
    * on a proposal. Pass `null` to clear (revert to supplier's date).
