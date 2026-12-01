@@ -91,6 +91,21 @@ export interface PoliciesSettings {
 }
 
 /* ── Supplier Limits ── */
+
+/**
+ * Allocation priority for a supplier. Mapped to Oliver's request
+ * (Neha's 2026-07-17 handover):
+ *  - HIGH   = "push"      (HyperGuest, Roibos) — picked first
+ *  - MEDIUM = "preferred" (Expedia, SNH, DOTW) — default
+ *  - LOW    = "careful"   (HotelBeds, GoGlobal, RoomsXML) — capped
+ *  - AVOID  = "avoid"     (TALE, Mideast, POW) — last resort
+ *
+ * Tie-break within a tier is cheapest-first. Priority is strict —
+ * HIGH always wins over MEDIUM regardless of price. BE returns
+ * the field always populated (never null); FE treats it likewise.
+ */
+export type SupplierPriority = 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID';
+
 export interface SupplierLimit {
   id: string;
   supplierCode: string;
@@ -98,6 +113,7 @@ export interface SupplierLimit {
   accCode: string | null;
   maxRooms: number;
   groupsAllowed: boolean;
+  priority: SupplierPriority;
   notes: string | null;
   updatedAt: string;
   createdAt: string;
@@ -179,23 +195,43 @@ export const settingsApi = {
     const { data } = await apiClient.get<{ data: SupplierLimitsResponse }>('/settings/supplier-limits', { params });
     return data.data;
   },
+  // Rows are identified by internal `id` (UUID), NOT supplierCode — codes are
+  // not unique (e.g. Expedia PKG + SA both use EANRP as separate rows).
   updateSupplierLimit: async (
-    supplierCode: string,
+    id: string,
     payload: {
       supplierCode?: string;
       providerName?: string;
       accCode?: string | null;
       maxRooms?: number;
       groupsAllowed?: boolean;
+      priority?: SupplierPriority;
       notes?: string | null;
     },
   ) => {
-    // encode: some supplier codes contain spaces/parentheses (e.g. "AIC (XTG)").
     const { data } = await apiClient.patch<{ data: SupplierLimit }>(
-      `/settings/supplier-limits/${encodeURIComponent(supplierCode)}`,
+      `/settings/supplier-limits/${id}`,
       payload,
     );
     return data.data;
+  },
+  createSupplierLimit: async (payload: {
+    supplierCode: string;
+    providerName: string;
+    accCode?: string | null;
+    maxRooms?: number;
+    groupsAllowed?: boolean;
+    priority?: SupplierPriority;
+    notes?: string | null;
+  }) => {
+    const { data } = await apiClient.post<{ data: SupplierLimit }>(
+      '/settings/supplier-limits',
+      payload,
+    );
+    return data.data;
+  },
+  deleteSupplierLimit: async (id: string) => {
+    await apiClient.delete(`/settings/supplier-limits/${id}`);
   },
 
 };

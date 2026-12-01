@@ -13,6 +13,7 @@ import {
   Sofa, Dumbbell, Waves, Briefcase, ConciergeBell, Sparkles,
   WashingMachine, Dog, Flower2, TreePine, RotateCcw, X, SquarePen, ZoomIn, Users,
   Phone, Shirt, ShoppingBag, Scissors, Car, Stethoscope, MoveVertical,
+  ArrowDownWideNarrow, ArrowUpNarrowWide,
   type LucideIcon,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -21,8 +22,8 @@ import { PageLoader } from '@/components/ui/Loader';
 import { StarRating } from '@/components/ui/StarRating';
 import { HotelDetailModal } from '@/components/ui/HotelDetailModal';
 import { HotelName } from '@/components/ui/HotelName';
+import { PRIORITY_STYLES } from '@/components/ui/PrioritySelect';
 import { ImageLightbox } from '@/components/ui/ImageLightbox';
-import { MarginToggle } from '@/components/ui/MarginToggle';
 import { ModalOverlay } from '@/components/ui/ModalOverlay';
 import { requestsApi } from '@/lib/api/requests';
 import { proposalsApi } from '@/lib/api/proposals';
@@ -32,12 +33,15 @@ import { cn } from '@/lib/utils/cn';
 import { sanitizeEssentialInfoHtml } from '@/lib/utils/sanitizeEssentialInfoHtml';
 import { groupTypeRequiresAge } from '@/lib/utils/groupType';
 import { selectedStars, hotelStarBucket, hotelMatchesSelectedStars } from '@/lib/utils/starRatings';
+import { useDefaultMarkup } from '@/hooks/useDefaultMarkup';
 import type {
   HotelSearchResult,
   HotelSearchPhase,
   BookingRequest,
   Facility,
   HotelSearchInitResponse,
+  SupplierSplitItem,
+  SellCalculation,
 } from '@/types';
 import { useLanguage } from '@/lib/i18n/LanguageContext';
 import { localizeHotelNote, localizeCapacityStatus } from '@/lib/i18n/localizeHotelNote';
@@ -435,6 +439,16 @@ export default function AddHotelPage() {
   const proposalId = searchParams.get('proposalId') ?? '';
   const { t, locale } = useLanguage();
 
+  // Live Settings → General → Default Markup. Applied at add-to-offer
+  // time so every new proposal_hotel row honours the admin's chosen
+  // markup regardless of what the BE search-side calc emitted. If the
+  // Settings value hasn't loaded yet, we fall back to the BE-emitted
+  // sell price (same as before this change) so add-to-offer never
+  // blocks on the Settings fetch. Existing hotels on existing
+  // proposals are intentionally NOT rewritten — staff may have
+  // manually tuned their markups.
+  const { markup: settingsDefaultMarkup } = useDefaultMarkup();
+
   const [request, setRequest] = useState<BookingRequest | null>(null);
   const [phase, setPhase] = useState<SearchPhase>('idle');
   const [completedResults, setCompletedResults] = useState<HotelSearchResult[]>([]);
@@ -453,6 +467,9 @@ export default function AddHotelPage() {
     phase: HotelSearchPhase | null;
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  // Sort direction for the hotel results by nightly rate. Default: highest
+  // rate on top (descending), per staff request; toggle flips to ascending.
+  const [rateSortDir, setRateSortDir] = useState<'desc' | 'asc'>('desc');
   /** Set by the catch block when the BE returns `NATIONALITY_REQUIRED`.
    *  Drives a dedicated error banner with an "Edit Request" CTA instead
    *  of the generic retry button. Per BE handover §2.4. */
@@ -1486,27 +1503,103 @@ export default function AddHotelPage() {
     setAddingHotel(hotel.hotelCode);
 
     try {
-      const sellPrice = hotel.sellingPricePerRoomPerNight;
-      const roomsAllocated = hotel.roomsAllocated || 1;
+      // Fallback used when a per-type row is legacy (no supplierSplit
+      // match) — the hotel-level sell keeps the payload valid rather
+      // than dropping the row entirely.
+      const hotelLevelSell = hotel.sellingPricePerRoomPerNight;
       const nights = request?.nights || 1;
-      const totalPrice = sellPrice * roomsAllocated * nights;
 
-      // Build room breakdown from perTypeAllocations if available
-      const rooms: Record<string, { net: number; sell: number; qty: number; nights: number }> = {};
+      // Per handover `public/icons/backendguide.md` §6: each rooms.<type>
+      // must carry ITS OWN sell, and totalPrice must equal the sum of
+      // sell × qty × nights across all types.
+      //
+      // Match resolution mirrors the display path (§5 edge case 2): key
+      // supplierSplit entries by lowercased roomType, pick the one with
+      // the most rooms when duplicates exist.
+      const splitByRoomTypeForPost = new Map<string, SupplierSplitItem>();
+      for (const s of hotel.supplierSplit ?? []) {
+        const key = String(s.roomType ?? '').toLowerCase();
+        if (!key) continue;
+        const prev = splitByRoomTypeForPost.get(key);
+        if (!prev || (typeof s.rooms === 'number' && s.rooms > (prev.rooms ?? 0))) {
+          splitByRoomTypeForPost.set(key, s);
+        }
+      }
+
+      // Per staff request (Option A): force Settings → General default
+      // markup on every NEW hotel added to an offer, so the admin's
+      // configured markup is the source of truth for fresh additions.
+      // Sell = net × (1 + settingsMarkup/100), rounded to 2 decimals like
+      // any currency value — NOT ceil()'d to a whole euro. Ceiling nudged
+      // the sell up (e.g. 66.22 → 78.14 → 79.00), which made the row's
+      // derived markup% drift above the configured value (18% → 19.31%).
+      // Rounding to cents keeps the displayed markup exactly equal to the
+      // Settings default (18% → 18.00%, 18.6% → 18.60%). Staff can still
+      // manually adjust sell afterwards. Fall back to the BE-emitted sell
+      // only if Settings hasn't loaded yet.
+      const applySettingsMarkup = (net: number): number => {
+        if (settingsDefaultMarkup == null) return NaN;
+        return Math.round(net * (1 + settingsDefaultMarkup / 100) * 100) / 100;
+      };
+
+      const rooms: Record<string, { net: number; sell: number; qty: number; nights: number; maxQty?: number }> = {};
+      let totalPrice = 0;
       if (hotel.perTypeAllocations && hotel.perTypeAllocations.length > 0) {
         hotel.perTypeAllocations.forEach((alloc) => {
-          rooms[alloc.roomType] = {
-            net: hotel.highestMidRangePrice,
-            sell: sellPrice,
-            qty: alloc.roomsAllocated,
-            nights,
-          };
+          const match = splitByRoomTypeForPost.get(String(alloc.roomType ?? '').toLowerCase());
+          // Per-type net comes from the supplier row's own quote when
+          // available, otherwise the allocation's own price, otherwise
+          // the hotel-level midrange net as a last resort.
+          const rowNet =
+            match?.sellCalculation?.buyingPrice
+            ?? match?.pricePerRoomPerNight
+            ?? alloc.pricePerRoomPerNight
+            ?? hotel.highestMidRangePrice;
+          // Settings default markup wins when available; BE sell wins
+          // as fallback (Settings still fetching, or 0-net edge case).
+          const settingsSell = applySettingsMarkup(rowNet);
+          const rowSell = Number.isFinite(settingsSell)
+            ? settingsSell
+            : (match?.sellPricePerRoomPerNight ?? hotelLevelSell);
+          const qty = alloc.roomsAllocated;
+          // maxQty per handover 2026-07-15 §4 — supplier's own reported
+          // available room count for this type. Used by the manual-split
+          // QtyStepper as the upper bound on the `+` button and typed
+          // input. `match.rooms` is the supplier's raw availability
+          // count for this type; if absent, we don't cap (older cached
+          // rows fall back to unlimited per doc).
+          const maxQty = typeof match?.rooms === 'number' ? match.rooms : undefined;
+          rooms[alloc.roomType] = { net: rowNet, sell: rowSell, qty, nights, ...(maxQty != null ? { maxQty } : {}) };
+          totalPrice += rowSell * qty * nights;
         });
+      } else {
+        // No per-type breakdown available — legacy single-line hotel.
+        // Apply Settings markup to the hotel-level midrange net when
+        // possible; otherwise fall back to the BE-emitted sell.
+        const singleRowNet = hotel.highestMidRangePrice;
+        const settingsSell = applySettingsMarkup(singleRowNet);
+        const effectiveSell = Number.isFinite(settingsSell) ? settingsSell : hotelLevelSell;
+        totalPrice = effectiveSell * (hotel.roomsAllocated || 1) * nights;
       }
 
       // Get tid from supplierSplit if available
       const tid = hotel.supplierSplit?.[0]?.tid || hotel.bestOption?.tid || '';
       const supplierCode = hotel.supplierSplit?.[0]?.supplierCode || hotel.bestOption?.supplierCode || '';
+
+      // Per-type supplier availability, sent verbatim per Neha's
+      // 2026-07-15 Manual Room Split follow-up contract. BE groups by
+      // `roomType` and writes `supplierBreakdown` + `maxQty` into each
+      // `rooms.<type>` object before persisting; strips the top-level
+      // field. Filter down to the trio BE reads — the search response's
+      // entries carry other fields (tid, sessionId, mealName, etc)
+      // that would only bloat the payload.
+      const supplierSplitPayload = (hotel.supplierSplit ?? [])
+        .filter((s) => typeof s?.roomType === 'string' && typeof s?.supplierCode === 'string' && typeof s?.rooms === 'number')
+        .map((s) => ({
+          roomType: String(s.roomType),
+          supplierCode: String(s.supplierCode),
+          rooms: Number(s.rooms),
+        }));
 
       await proposalsApi.addHotel(proposalId, {
         hotelCode: hotel.hotelCode,
@@ -1527,6 +1620,7 @@ export default function AddHotelPage() {
         // Persist the SETTHub deep link so the request summary page can make
         // the hotel name clickable later.
         sethubDetailsUrl: hotel.sethubDetailsUrl ?? null,
+        ...(supplierSplitPayload.length > 0 ? { supplierSplit: supplierSplitPayload } : {}),
       });
 
       setAddedHotels((prev) => new Set(prev).add(hotel.hotelCode));
@@ -1622,22 +1716,20 @@ export default function AddHotelPage() {
     return sum > 0 ? sum : undefined;
   })();
 
-  // Sort by descending arrival order so newly-streamed hotels appear at the
-  // top of each section. Cards that arrived together (same poll tick) tie-break
-  // on their relative order within `completedResults`, which keeps groups stable.
-  // Hotels without an arrival stamp (defensive — shouldn't normally happen)
-  // fall to the bottom.
-  const byNewestFirst = (a: HotelSearchResult, b: HotelSearchResult) => {
-    const ai = arrivalOrderRef.current.get(a.hotelCode) ?? 0;
-    const bi = arrivalOrderRef.current.get(b.hotelCode) ?? 0;
-    return bi - ai;
+  // Sort results by the hotel's nightly rate. `sellingPricePerRoomPerNight`
+  // is the canonical headline rate (same field used for price filtering).
+  // Default puts the highest rate on top; the toggle flips the direction.
+  const byRate = (a: HotelSearchResult, b: HotelSearchResult) => {
+    const av = a.sellingPricePerRoomPerNight ?? 0;
+    const bv = b.sellingPricePerRoomPerNight ?? 0;
+    return rateSortDir === 'desc' ? bv - av : av - bv;
   };
 
   // Apply filters separately to main and star-mismatch results (not to true alternatives)
-  const filteredMainResults = [...applyFilters(mainResults)].sort(byNewestFirst);
-  const filteredStarMismatchResults = [...applyFilters(starMismatchResults)].sort(byNewestFirst);
+  const filteredMainResults = [...applyFilters(mainResults)].sort(byRate);
+  const filteredStarMismatchResults = [...applyFilters(starMismatchResults)].sort(byRate);
   // True alternatives use raw list (no star/price/amenity filters applied)
-  const filteredAltResults = [...trueAltResults].sort(byNewestFirst);
+  const filteredAltResults = [...trueAltResults].sort(byRate);
   // Combine: main results first, then star-mismatch, then true alternatives
   const filteredResults = [...filteredMainResults, ...filteredStarMismatchResults, ...filteredAltResults];
 
@@ -2824,6 +2916,20 @@ export default function AddHotelPage() {
                         </p>
                       </div>
                       {searchMoreInlineSlot}
+                      {/* Sort results by nightly rate — toggles high→low / low→high. */}
+                      <button
+                        type="button"
+                        onClick={() => setRateSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                        className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full border border-sett-border hover:border-sett-primary text-sett-text-secondary hover:text-sett-text-primary transition-colors shrink-0 font-montserrat text-[12px] font-semibold"
+                        title={rateSortDir === 'desc' ? t.addHotel.sortRateHighLow : t.addHotel.sortRateLowHigh}
+                      >
+                        {rateSortDir === 'desc'
+                          ? <ArrowDownWideNarrow className="w-4 h-4" />
+                          : <ArrowUpNarrowWide className="w-4 h-4" />}
+                        <span className="hidden sm:inline">
+                          {rateSortDir === 'desc' ? t.addHotel.sortRateHighLow : t.addHotel.sortRateLowHigh}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         onClick={handleRestartSearch}
@@ -3313,6 +3419,22 @@ function HotelResultCard({
   const { t, locale } = useLanguage();
   const sellPrice = hotel.sellingPricePerRoomPerNight;
   const hasCancellation = !!hotel.cxlDeadline;
+  // Per handover `public/icons/backendguide.md` §3.3 — the calc panel
+  // starts collapsed on every page load. Deliberately NOT persisted to
+  // localStorage (mirrors the same rule from the margin-toggle handover)
+  // so a staff member sharing their screen with a customer never leaks
+  // yesterday's calc-trail on this-morning's page load.
+  const [calcOpen, setCalcOpen] = useState(false);
+  // Which room types have their supplier-breakdown dropdown expanded (keyed by
+  // the lowercased room type). Collapsed by default — click to reveal.
+  const [openSuppliers, setOpenSuppliers] = useState<Set<string>>(() => new Set());
+  const toggleSuppliers = (key: string) =>
+    setOpenSuppliers((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   const isLimited = hotel.capacityStatus === 'LIMITED';
   const isInsufficient = hotel.capacityStatus === 'INSUFFICIENT';
   // Only show a badge for non-CONFIRMED states — CONFIRMED is the default
@@ -3334,6 +3456,152 @@ function HotelResultCard({
   const mealName: string = (hotel.supplierSplit?.[0]?.mealName as string | undefined) ?? hotel.bestOption?.mealName ?? '';
   const mealType: string = (hotel.supplierSplit?.[0]?.mealType as string | undefined) ?? hotel.bestOption?.mealType ?? '';
 
+  // Per handover `public/icons/backendguide.md` §2.1 + §3.1: enrich each
+  // per-type allocation with sell/markup/calc trail from the matching
+  // supplierSplit[] entry. Doc §5 edge case 2 — if multiple splits share
+  // the same roomType, pick the one with the most rooms as the
+  // representative for that type. Doc §5 edge case 1 — if no match, this
+  // is a legacy cached row: fall back to hotel-level sell and hide the
+  // calculation trail for that row.
+  const splitByRoomType = (() => {
+    const bucket = new Map<string, SupplierSplitItem>();
+    for (const s of hotel.supplierSplit ?? []) {
+      const key = String(s.roomType ?? '').toLowerCase();
+      if (!key) continue;
+      const prev = bucket.get(key);
+      if (!prev || (typeof s.rooms === 'number' && s.rooms > (prev.rooms ?? 0))) {
+        bucket.set(key, s);
+      }
+    }
+    return bucket;
+  })();
+
+  // Full supplier breakdown per room type: which supplier(s) fulfilled the
+  // rooms of a given type, and how many rooms from each. A room type can be
+  // split across multiple suppliers (e.g. 11 Single = 6 from EANRP + 5 from
+  // HBA), so we sum rooms per (roomType, supplierCode) instead of collapsing
+  // to a single representative like `splitByRoomType` above.
+  const suppliersByRoomType = (() => {
+    // Per-supplier per-room-type room count + priority (Neha 2026-07-17).
+    // We aggregate rooms across duplicate (roomType, supplier) entries
+    // and keep the priority from whichever entry carries it — the same
+    // supplierCode has one canonical priority per BE contract, so first-
+    // seen is safe. Absence = undefined (older cached responses).
+    const bucket = new Map<string, Map<string, { rooms: number; priority?: 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID' }>>();
+    for (const s of hotel.supplierSplit ?? []) {
+      const key = String(s.roomType ?? '').toLowerCase();
+      if (!key) continue;
+      const code = s.supplierCode || '—';
+      const inner = bucket.get(key) ?? new Map<string, { rooms: number; priority?: 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID' }>();
+      const prev = inner.get(code);
+      inner.set(code, {
+        rooms: (prev?.rooms ?? 0) + (typeof s.rooms === 'number' ? s.rooms : 0),
+        priority: prev?.priority ?? s.priority,
+      });
+      bucket.set(key, inner);
+    }
+    const out = new Map<string, Array<{ supplierCode: string; rooms: number; priority?: 'HIGH' | 'MEDIUM' | 'LOW' | 'AVOID' }>>();
+    Array.from(bucket.entries()).forEach(([k, inner]) => {
+      out.set(
+        k,
+        Array.from(inner.entries())
+          .map(([supplierCode, v]) => ({ supplierCode, rooms: v.rooms, priority: v.priority }))
+          .sort((a, b) => b.rooms - a.rooms),
+      );
+    });
+    return out;
+  })();
+
+  // Total rooms this hotel pulls from each supplier, summed across ALL room
+  // types. Feeds the per-chip hover and the image badge.
+  const supplierHotelTotals = (() => {
+    const totals = new Map<string, number>();
+    for (const s of hotel.supplierSplit ?? []) {
+      const code = s.supplierCode || '';
+      if (!code) continue;
+      totals.set(code, (totals.get(code) ?? 0) + (typeof s.rooms === 'number' ? s.rooms : 0));
+    }
+    return totals;
+  })();
+
+  // Image badge: primary supplier (most rooms) + "+N" when the hotel's rooms
+  // come from more than one supplier (e.g. "EANRP +2"). Hover lists them all.
+  const distinctHotelSuppliers = Array.from(supplierHotelTotals.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([code]) => code);
+  const primaryHotelSupplier =
+    distinctHotelSuppliers[0]
+    ?? hotel.supplierSplit?.[0]?.supplierCode
+    ?? hotel.bestOption?.supplierCode
+    ?? '';
+  const otherHotelSupplierCount = Math.max(0, distinctHotelSuppliers.length - 1);
+  const imageSupplierLabel = primaryHotelSupplier
+    ? otherHotelSupplierCount > 0
+      ? `${primaryHotelSupplier} +${otherHotelSupplierCount}`
+      : primaryHotelSupplier
+    : '';
+
+  // Per-type supplier breakdown as a click-to-expand dropdown (used in both the
+  // desktop and mobile room rows). Collapsed shows a "Suppliers (N) ▾" toggle;
+  // expanded shows the total rooms and how many came from each supplier.
+  const renderRoomSuppliers = (roomType: string) => {
+    const key = String(roomType).toLowerCase();
+    const list = suppliersByRoomType.get(key);
+    if (!list || list.length === 0) return null;
+    const total = list.reduce((sum, s) => sum + s.rooms, 0);
+    const open = openSuppliers.has(key);
+    return (
+      <div className="mt-1">
+        <button
+          type="button"
+          onClick={() => toggleSuppliers(key)}
+          className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.03em] text-sett-text-accent hover:text-sett-text-primary transition-colors"
+          aria-expanded={open}
+        >
+          {t.addHotel.roomSuppliersLabel} ({list.length})
+          <ChevronDown className={cn('w-3 h-3 transition-transform', open && 'rotate-180')} />
+        </button>
+        {open && (
+          <div className="mt-1 flex flex-col gap-1 pl-1">
+            <div className="text-[11px] text-sett-text-secondary">
+              {t.addHotel.roomSuppliersTotal}:{' '}
+              <span className="font-semibold tabular-nums text-sett-text-primary">{total}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {list.map((s) => {
+                // Priority dot per Neha 2026-07-17 §4 — colour matches
+                // the same tier tokens the Settings→Suppliers chip uses,
+                // so admins see one consistent visual language across
+                // both surfaces. Absent priority means the search
+                // response predates the field; we omit the dot rather
+                // than defaulting to a colour that could mislead.
+                const priorityStyle = s.priority ? PRIORITY_STYLES[s.priority] : null;
+                return (
+                  <span
+                    key={s.supplierCode}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-sett-fill border border-sett-border/60 text-[11px] font-semibold text-sett-text-secondary tabular-nums"
+                    title={s.priority ? `${s.supplierCode} — ${s.priority}` : undefined}
+                  >
+                    {priorityStyle && (
+                      <span
+                        aria-hidden
+                        className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ background: priorityStyle.dot }}
+                      />
+                    )}
+                    {s.supplierCode}
+                    <span className="text-sett-text-accent">·</span>
+                    {s.rooms}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const roomTypes: Array<{
     roomType: string;
     roomsAllocated: number;
@@ -3342,16 +3610,33 @@ function HotelResultCard({
     mealName: string;
     pricePerRoomPerNight?: number;
     actualDescriptions?: string[];
+    /** Per-type sell price from BE. Undefined → legacy row, fall back to hotel-level sell. */
+    sellPricePerRoomPerNight?: number;
+    /** Full calculation trail for the panel. Undefined → legacy row. */
+    sellCalculation?: SellCalculation;
+    /** Convenience — markup% for this row's sell price. Undefined → legacy. */
+    markupPercent?: number;
   }> = (hotel.perTypeAllocations && hotel.perTypeAllocations.length > 0
     ? hotel.perTypeAllocations
     : [{ roomType: 'Standard Room', roomsAllocated: hotel.roomsAllocated || 1, mealType: '', mealName: '', supplierCode: undefined, pricePerRoomPerNight: undefined, actualDescriptions: undefined }]
-  ).map((rt) => ({
-    ...rt,
-    mealName: rt.mealName || mealName,
-    mealType: rt.mealType || mealType,
-    // Deduplicate actual descriptions to avoid showing same info twice
-    actualDescriptions: rt.actualDescriptions ? rt.actualDescriptions.filter((desc, idx, arr) => arr.indexOf(desc) === idx) : undefined,
-  }));
+  ).map((rt) => {
+    const match = splitByRoomType.get(String(rt.roomType ?? '').toLowerCase());
+    return {
+      ...rt,
+      mealName: rt.mealName || mealName,
+      mealType: rt.mealType || mealType,
+      // Deduplicate actual descriptions to avoid showing same info twice
+      actualDescriptions: rt.actualDescriptions ? rt.actualDescriptions.filter((desc, idx, arr) => arr.indexOf(desc) === idx) : undefined,
+      sellPricePerRoomPerNight: match?.sellPricePerRoomPerNight,
+      sellCalculation: match?.sellCalculation,
+      markupPercent: match?.sellCalculation?.markupPercent,
+    };
+  });
+
+  // Doc §5.1 — if ANY row is missing sellCalculation, we're looking at a
+  // partially-legacy result. Show a subtle warning on the card so staff
+  // know to refresh the search for a proper per-type breakdown.
+  const hasLegacyRow = roomTypes.some((r) => !r.sellCalculation);
 
   // Build the ordered fallback chain — try each URL on error, fall back to
   // placeholder only if every URL fails.
@@ -3370,11 +3655,27 @@ function HotelResultCard({
       )}
     >
       {/* ── Top section: Image + Hotel Details + Action ── */}
-      <div className="flex flex-col sm:flex-row gap-4 sm:gap-5">
+      {/* items-start on the flex row so the image column doesn't stretch
+          vertically to match a tall right column. Without it, cards with
+          large room tables ended up with 500-700px tall images visibly
+          "elongated" via object-cover — designed as an identifier, not a
+          reading experience. With items-start (+ self-start on the image
+          column below for extra safety), the image keeps its aspect-video
+          height and pins to the top of the card; the right column grows
+          independently. Mobile is unchanged: sm:flex-row means the parent
+          is a column stack below sm, so items-start has no effect there. */}
+      <div className="flex flex-col sm:flex-row sm:items-start gap-4 sm:gap-5">
         {/* ── Hotel Image ── */}
         <div
           className={cn(
-            'w-full sm:w-[240px] md:w-[260px] lg:w-[280px] aspect-video shrink-0 relative bg-[#F7F7F7] overflow-hidden rounded-[14px] border border-sett-border-light',
+            // Bumped from 240/260/280 → 280/300/320 and swapped aspect-video (16:9)
+            // for aspect-[4/3] so the image column carries proper visual weight
+            // against the tall right column (name + stars + chips + room table
+            // + calc panel + footer). Hotel photography is shot 4:3 or 3:2 —
+            // 16:9 was cropping room content off the top/bottom. New heights:
+            // sm=210px, md=225px, lg=240px (was 135/146/157). Still capped
+            // by sm:self-start so it never stretches beyond the natural ratio.
+            'w-full sm:w-[420px] md:w-[440px] lg:w-[460px] aspect-[4/3] shrink-0 sm:self-start relative bg-[#F7F7F7] overflow-hidden rounded-[14px] border border-sett-border-light',
             onImageClick ? 'cursor-pointer group' : ''
           )}
           onClick={onImageClick}
@@ -3399,10 +3700,38 @@ function HotelResultCard({
             </div>
           )}
 
-          {(hotel.supplierSplit?.[0]?.supplierCode ?? hotel.bestOption?.supplierCode) && (
-            <span className="absolute bottom-0 right-0 rounded-tl-[14px] bg-[#F7F7F7] px-3 py-2 font-montserrat text-[14px] font-semibold leading-none text-[#1D1D1D] z-10">
-              {hotel.supplierSplit?.[0]?.supplierCode ?? hotel.bestOption?.supplierCode}
-            </span>
+          {imageSupplierLabel && (
+            <div className="group/supplier absolute bottom-0 right-0 z-10">
+              <span className="block rounded-tl-[14px] bg-[#F7F7F7] px-3 py-2 font-montserrat text-[14px] font-semibold leading-none text-[#1D1D1D] cursor-help">
+                {imageSupplierLabel}
+              </span>
+              {/* Premium frosted-glass hover card — supplier NAMES only. */}
+              {distinctHotelSuppliers.length > 0 && (
+                <div className="pointer-events-none absolute bottom-full right-0 mb-2.5 z-30 origin-bottom-right opacity-0 scale-90 translate-y-1.5 transition-all duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)] group-hover/supplier:opacity-100 group-hover/supplier:scale-100 group-hover/supplier:translate-y-0">
+                  <div className="relative rounded-[18px] bg-white/80 backdrop-blur-xl px-3.5 py-3 shadow-[0_16px_40px_-10px_rgba(15,23,42,0.45)] ring-1 ring-black/5 border border-white/70">
+                    <div className="flex items-center gap-1.5 mb-2">
+                      <span className="inline-block w-1.5 h-1.5 rounded-full bg-sett-primary" />
+                      <span className="font-montserrat text-[10px] font-bold uppercase tracking-[0.1em] text-sett-text-accent">
+                        {t.addHotel.roomSuppliersLabel}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-w-[240px]">
+                      {distinctHotelSuppliers.map((code) => (
+                        <span
+                          key={code}
+                          className="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full bg-gradient-to-b from-white to-sett-light-green-bg/60 border border-sett-primary/25 shadow-sm font-montserrat text-[12px] font-semibold text-sett-navy whitespace-nowrap"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-sett-primary" />
+                          {code}
+                        </span>
+                      ))}
+                    </div>
+                    {/* Soft pointer echoing the card's frosted fill */}
+                    <div className="absolute top-full right-5 -mt-px h-0 w-0 border-x-[6px] border-x-transparent border-t-[7px] border-t-white/80" />
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -3642,7 +3971,18 @@ function HotelResultCard({
           {/* Important information (WBE EssentialInfo) — check-in/out hours,
               parking, etc. Clamped to 2 lines with a Read more/less toggle. */}
           <EssentialInfo en={hotel.essentialInfo} de={hotel.essentialInfoDe} />
+        </div>
+        {/* ↑ Right column of the identity row closes here. Room table,
+            calc panel, note banner, legacy fallback banner, and footer
+            all render OUTSIDE the top flex row so they can span the full
+            card width — the identity row (image + name/meta/chips) sits
+            above them as a 2-column band. Fixes the dead space that
+            used to sit below the fixed-height image next to a growing
+            right column. */}
+      </div>
 
+      {/* Full-width transaction band — table + calc panel + notes + footer */}
+      <div className="mt-5 pt-5 border-t border-sett-border-light">
           {/* ── Room Table (desktop) ──
               Column-width tuning for the 1280–1327px viewport range:
                 - The card sits inside the text-flex column (~660px at this
@@ -3667,102 +4007,362 @@ function HotelResultCard({
                   three columns keeps headers + price on a single line, and
                   the parent's overflow-x-auto lets the table scroll if the
                   combined width exceeds the available space. */}
+              {/* Per-type pricing columns per handover §3.1. Replaces the
+                  single "Per Night" column with a NET / MARKUP / SELL trio
+                  sourced from each row's matching supplierSplit entry.
+                  Meal Plan column preserved because staff use it to make
+                  add-to-offer decisions. Legacy rows (no sellCalculation)
+                  fall through to hotel-level sell + a small ⚠ marker. */}
               <table className="w-full">
                 <thead>
                   {/* §5.2 Header row: Navy background, white text, Montserrat 600–700 */}
                   <tr className="bg-sett-navy">
                     <th className="text-left font-montserrat text-[12px] font-semibold uppercase tracking-wide text-white py-2.5 px-3 whitespace-nowrap">
-                      {t.addHotel.roomType}
+                      {t.addHotel.priceTableRoomType}
                     </th>
                     <th className="text-center font-montserrat text-[12px] font-semibold uppercase tracking-wide text-white py-2.5 px-2 whitespace-nowrap">
-                      {t.addHotel.rooms}
+                      {t.addHotel.priceTableRooms}
                     </th>
                     <th className="text-center font-montserrat text-[12px] font-semibold uppercase tracking-wide text-white py-2.5 px-2 whitespace-nowrap">
                       {t.addHotel.rateBasis}
                     </th>
                     <th className="text-right font-montserrat text-[12px] font-semibold uppercase tracking-wide text-white py-2.5 px-3 whitespace-nowrap">
-                      {t.addHotel.perNight}
+                      {t.addHotel.priceTableNet}
+                    </th>
+                    <th className="text-right font-montserrat text-[12px] font-semibold uppercase tracking-wide text-white py-2.5 px-3 whitespace-nowrap">
+                      {t.addHotel.priceTableMarkup}
+                    </th>
+                    <th className="text-right font-montserrat text-[12px] font-semibold uppercase tracking-wide text-white py-2.5 px-3 whitespace-nowrap">
+                      {t.addHotel.priceTableSell}
+                    </th>
+                    <th className="text-center font-montserrat text-[12px] font-semibold uppercase tracking-wide text-white py-2.5 px-2 whitespace-nowrap">
+                      {t.addHotel.priceTableNights}
+                    </th>
+                    <th className="text-right font-montserrat text-[12px] font-semibold uppercase tracking-wide text-white py-2.5 px-3 whitespace-nowrap">
+                      {t.addHotel.priceTableAmount}
                     </th>
                   </tr>
                 </thead>
                 <tbody>
-                  {roomTypes.map((rt, i) => (
-                    <tr key={i} className="border-t border-sett-border-light">
-                      <td className="py-2.5 px-3 align-top">
-                        <div>
-                          <span className="font-montserrat text-[14px] text-sett-text-primary capitalize">
-                            {formatRoomType(rt.roomType, t.addHotel)}
-                          </span>
-                          {rt.supplierCode && (
-                            <span className="ml-2 font-montserrat text-[11px] text-sett-text-accent">
-                              {rt.supplierCode}
+                  {roomTypes.map((rt, i) => {
+                    const netForRow = rt.pricePerRoomPerNight ?? rt.sellCalculation?.buyingPrice;
+                    const sellForRow = rt.sellPricePerRoomPerNight ?? sellPrice;
+                    const markupForRow = rt.markupPercent;
+                    const isLegacyRow = !rt.sellCalculation;
+                    // Row-total = sell × rooms × nights. Nights is card-uniform
+                    // (props.nights) — every row of a given hotel shares the same
+                    // trip length, so we can safely repeat it per row. Amount is
+                    // the "trip cost for this room type" figure — the number
+                    // staff want when comparing whether a hotel fits budget
+                    // without opening the offer detail.
+                    const nightsForRow = nights ?? 1;
+                    const amountForRow = sellForRow * (rt.roomsAllocated || 0) * nightsForRow;
+                    return (
+                      <tr key={i} className="border-t border-sett-border-light">
+                        <td className="py-2.5 px-3 align-top">
+                          <div>
+                            <span className="font-montserrat text-[14px] text-sett-text-primary capitalize">
+                              {formatRoomType(rt.roomType, t.addHotel)}
                             </span>
-                          )}
-                        </div>
-                        {rt.actualDescriptions && rt.actualDescriptions.length > 0 && (
-                          <div className="mt-1">
-                            <div className="text-[12px] text-sett-text-accent break-words">
-                              ↳ {rt.actualDescriptions[0]}
-                            </div>
+                            {rt.supplierCode && (
+                              <span className="ml-2 font-montserrat text-[11px] text-sett-text-accent">
+                                {rt.supplierCode}
+                              </span>
+                            )}
+                            {isLegacyRow && (
+                              // Soft warning marker on legacy rows so staff
+                              // notice why the calc panel skips this row.
+                              // Tooltip carries the "refresh search" copy.
+                              <span
+                                className="ml-2 inline-flex items-center align-middle text-amber-600"
+                                title={t.addHotel.calcLegacyFallback}
+                                aria-label={t.addHotel.calcLegacyFallback}
+                              >
+                                <AlertTriangle className="w-3 h-3" />
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2 text-center font-montserrat text-[14px] text-sett-text-secondary whitespace-nowrap align-top">
-                        {rt.roomsAllocated}
-                      </td>
-                      <td className="py-2.5 px-2 text-center font-montserrat text-[14px] text-sett-text-secondary capitalize align-top max-w-[180px] break-words">
-                        {getMealTypeLabel(rt.mealName || rt.mealType || '', (t.addHotel.mealTypes as any))}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-montserrat text-[14px] font-semibold text-sett-text-primary whitespace-nowrap align-top">
-                        &euro;{(rt.pricePerRoomPerNight ?? sellPrice).toFixed(2)}
-                      </td>
-                    </tr>
-                  ))}
+                          {rt.actualDescriptions && rt.actualDescriptions.length > 0 && (
+                            <div className="mt-1">
+                              <div className="text-[12px] text-sett-text-accent break-words">
+                                ↳ {rt.actualDescriptions[0]}
+                              </div>
+                            </div>
+                          )}
+                          {renderRoomSuppliers(rt.roomType)}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-montserrat text-[14px] text-sett-text-secondary whitespace-nowrap align-top tabular-nums">
+                          {rt.roomsAllocated}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-montserrat text-[14px] text-sett-text-secondary capitalize align-top max-w-[180px] break-words">
+                          {getMealTypeLabel(rt.mealName || rt.mealType || '', (t.addHotel.mealTypes as any))}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-montserrat text-[14px] text-sett-text-secondary whitespace-nowrap align-top tabular-nums">
+                          {netForRow != null ? `€${netForRow.toFixed(2)}` : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-montserrat text-[14px] text-sett-text-secondary whitespace-nowrap align-top tabular-nums">
+                          {markupForRow != null ? `${markupForRow.toFixed(2)}%` : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-montserrat text-[14px] font-semibold text-sett-text-primary whitespace-nowrap align-top tabular-nums">
+                          €{sellForRow.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-montserrat text-[14px] text-sett-text-secondary whitespace-nowrap align-top tabular-nums">
+                          {nightsForRow}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-montserrat text-[14px] font-bold text-sett-green-dark whitespace-nowrap align-top tabular-nums">
+                          €{amountForRow.toFixed(2)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
 
-          {/* ── Room cards (mobile) ── */}
+          {/* ── Room cards (mobile) — mirrors the new NET/MARKUP/SELL
+              trio from the desktop table, laid out so the sell price is
+              the emphasized number (customer-visible), with Net and
+              Markup as smaller secondary values above it. Per handover
+              §3.1. Meal Plan + Rooms on the left column, pricing on
+              the right. Legacy rows still get the ⚠ marker inline
+              with the room-type label. */}
           <div
             className="xl-wide:hidden mt-4 space-y-2 animate-sidebar-fade-up"
             style={{ animationDelay: '320ms' }}
           >
-            {roomTypes.map((rt, i) => (
-              <div key={i} className="border border-sett-border-light rounded-[10px] p-4 bg-[#FAFAFA]/50">
-                <div className="grid grid-cols-2 gap-y-4 gap-x-2">
-                  <div>
-                    <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.roomType}</span>
-                    <p className="font-montserrat text-[14px] text-sett-text-primary font-medium capitalize leading-tight">
-                      {formatRoomType(rt.roomType, t.addHotel)}
-                      {rt.supplierCode && <span className="block text-[11px] text-sett-text-accent mt-0.5">{rt.supplierCode}</span>}
-                    </p>
-                    {rt.actualDescriptions && rt.actualDescriptions.length > 0 && (
-                      <div className="mt-1.5">
-                        <div className="text-[11px] text-sett-text-accent">
-                          ↳ {rt.actualDescriptions[0]}
+            {roomTypes.map((rt, i) => {
+              const netForRow = rt.pricePerRoomPerNight ?? rt.sellCalculation?.buyingPrice;
+              const sellForRow = rt.sellPricePerRoomPerNight ?? sellPrice;
+              const markupForRow = rt.markupPercent;
+              const isLegacyRow = !rt.sellCalculation;
+              // Mirror the desktop's Nights + Amount columns on mobile.
+              // Amount € gets its own row-total band at the bottom of the
+              // card so it stands out (matches the desktop's bold +
+              // brand-green treatment). Nights sits inline with the sell
+              // sub-line so staff see the multiplication in place.
+              const nightsForRow = nights ?? 1;
+              const amountForRow = sellForRow * (rt.roomsAllocated || 0) * nightsForRow;
+              return (
+                <div key={i} className="border border-sett-border-light rounded-[10px] p-4 bg-[#FAFAFA]/50">
+                  <div className="grid grid-cols-2 gap-y-4 gap-x-2">
+                    <div>
+                      <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.priceTableRoomType}</span>
+                      <p className="font-montserrat text-[14px] text-sett-text-primary font-medium capitalize leading-tight flex items-center flex-wrap gap-x-1.5 gap-y-0.5">
+                        <span>{formatRoomType(rt.roomType, t.addHotel)}</span>
+                        {isLegacyRow && (
+                          <span
+                            className="inline-flex items-center align-middle text-amber-600"
+                            title={t.addHotel.calcLegacyFallback}
+                            aria-label={t.addHotel.calcLegacyFallback}
+                          >
+                            <AlertTriangle className="w-3 h-3" />
+                          </span>
+                        )}
+                      </p>
+                      {rt.actualDescriptions && rt.actualDescriptions.length > 0 && (
+                        <div className="mt-1.5">
+                          <div className="text-[11px] text-sett-text-accent">
+                            ↳ {rt.actualDescriptions[0]}
+                          </div>
                         </div>
+                      )}
+                      {renderRoomSuppliers(rt.roomType)}
+                    </div>
+                    <div className="text-right">
+                      <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.priceTableSell}</span>
+                      <span className="font-montserrat text-[15px] font-semibold text-sett-text-primary tabular-nums">
+                        €{sellForRow.toFixed(2)}
+                      </span>
+                      <div className="mt-1 font-montserrat text-[11px] text-sett-text-accent tabular-nums leading-tight">
+                        {netForRow != null && <>{t.addHotel.priceTableNet} €{netForRow.toFixed(2)}</>}
+                        {netForRow != null && markupForRow != null && <span aria-hidden> · </span>}
+                        {markupForRow != null && <>{t.addHotel.priceTableMarkup} {markupForRow.toFixed(2)}%</>}
+                        {(netForRow != null || markupForRow != null) && <span aria-hidden> · </span>}
+                        {t.addHotel.priceTableNights} {nightsForRow}
                       </div>
-                    )}
+                    </div>
+                    <div>
+                      <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.priceTableRooms}</span>
+                      <span className="font-montserrat text-[14px] text-sett-text-secondary font-medium tabular-nums">{rt.roomsAllocated}</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.rateBasis}</span>
+                      <span className="font-montserrat text-[14px] text-sett-text-secondary font-medium capitalize">{getMealTypeLabel(rt.mealName || rt.mealType || '', t.addHotel.mealTypes as Record<string, any>)}</span>
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.perNight}</span>
-                    <span className="font-montserrat text-[15px] font-semibold text-sett-text-primary">
-                      &euro;{(rt.pricePerRoomPerNight ?? sellPrice).toFixed(2)}
+                  {/* Amount band — trip total for this room type. Sits at
+                      the bottom of the card in a divided sub-section
+                      with brand-green emphasis, mirroring the desktop
+                      table's Amount € column treatment. */}
+                  <div className="mt-3 pt-3 border-t border-sett-border-light flex items-center justify-between">
+                    <span className="font-montserrat text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold">
+                      {t.addHotel.priceTableAmount}
+                    </span>
+                    <span className="font-montserrat text-[15px] font-bold text-sett-green-dark tabular-nums">
+                      €{amountForRow.toFixed(2)}
                     </span>
                   </div>
-                  <div>
-                    <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.rooms}</span>
-                    <span className="font-montserrat text-[14px] text-sett-text-secondary font-medium">{rt.roomsAllocated}</span>
-                  </div>
-                  <div className="text-right">
-                    <span className="block text-[11px] uppercase tracking-wide text-sett-text-accent font-semibold mb-1">{t.addHotel.rateBasis}</span>
-                    <span className="font-montserrat text-[14px] text-sett-text-secondary font-medium capitalize">{getMealTypeLabel(rt.mealName || rt.mealType || '', t.addHotel.mealTypes as Record<string, any>)}</span>
-                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
+
+          {/* ── Show Calculation panel — staff-only, collapsible ──
+              Per handover `public/icons/backendguide.md` §3.3. Reveals
+              the exact math (net → raw → ceil → sell) for every row
+              whose supplierSplit entry carried a sellCalculation trail.
+              Legacy rows (no calc) are shown greyed-out in the trail
+              with a "refresh search" tooltip — the trigger itself only
+              appears when at least ONE row has calc data (nothing to
+              reveal otherwise). Default collapsed, no localStorage. */}
+          {roomTypes.some((r) => r.sellCalculation) && (
+            <div
+              className="mt-3 animate-sidebar-fade-up"
+              style={{ animationDelay: '350ms' }}
+            >
+              <button
+                type="button"
+                onClick={() => setCalcOpen((v) => !v)}
+                aria-expanded={calcOpen}
+                aria-label={t.addHotel.calcToggleAria}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 border font-montserrat text-[12px] font-semibold transition-colors',
+                  calcOpen
+                    ? 'bg-sett-primary/15 border-sett-primary/50 text-sett-green-dark'
+                    : 'bg-white border-sett-border-light text-sett-text-secondary hover:border-sett-primary/40 hover:text-sett-green-dark',
+                )}
+              >
+                {calcOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden />
+                )}
+                {calcOpen ? t.addHotel.calcHide : t.addHotel.calcShow}
+              </button>
+
+              {calcOpen && (
+                <div
+                  className="mt-3 rounded-[12px] border border-sett-border-light p-4 animate-sidebar-fade-up"
+                  style={{
+                    background: '#F7F7F7',
+                    borderLeft: '3px solid #AAC737',
+                    animationDelay: '40ms',
+                  }}
+                >
+                  {/* Panel header: title + formula strap-line */}
+                  <div className="flex items-start justify-between gap-3 mb-3 flex-wrap">
+                    <h4 className="font-montserrat font-bold text-[13px] uppercase tracking-[0.05em] text-sett-navy">
+                      {t.addHotel.calcTitle}
+                    </h4>
+                    <span className="font-montserrat text-[11px] font-medium text-sett-text-accent">
+                      {t.addHotel.calcFormula}
+                    </span>
+                  </div>
+
+                  {/* Trail table — same column widths as the pricing
+                      table above so the eye can align them. All numbers
+                      use tabular-nums so decimals line up. */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[520px]">
+                      <thead>
+                        <tr className="border-b border-sett-border-light">
+                          <th className="text-left font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 pr-3 whitespace-nowrap">
+                            {t.addHotel.calcColRoomType}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 px-2 whitespace-nowrap">
+                            {t.addHotel.calcColNet}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 px-2 whitespace-nowrap">
+                            {t.addHotel.calcColRaw}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 px-2 whitespace-nowrap">
+                            {t.addHotel.calcColCeil}
+                          </th>
+                          <th className="text-right font-montserrat text-[10px] font-semibold uppercase tracking-wide text-sett-text-accent py-2 pl-2 whitespace-nowrap">
+                            {t.addHotel.calcColSell}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {roomTypes.map((rt, i) => {
+                          const calc = rt.sellCalculation;
+                          if (!calc) {
+                            // Legacy row — greyed placeholder so the trail
+                            // stays row-aligned with the pricing table above.
+                            return (
+                              <tr key={i} className="border-b border-sett-border-light last:border-0">
+                                <td className="py-2 pr-3 font-montserrat text-[12px] capitalize text-sett-text-accent">
+                                  {formatRoomType(rt.roomType, t.addHotel)}
+                                  <span className="ml-1.5 text-amber-600" title={t.addHotel.calcLegacyFallback}>
+                                    <AlertTriangle className="w-3 h-3 inline align-middle" />
+                                  </span>
+                                </td>
+                                <td colSpan={4} className="py-2 pl-2 text-right font-montserrat text-[11px] italic text-sett-text-accent">
+                                  {t.addHotel.calcLegacyFallback}
+                                </td>
+                              </tr>
+                            );
+                          }
+                          const psychTriggered = calc.psychAdjustment !== 0;
+                          return (
+                            <tr key={i} className="border-b border-sett-border-light last:border-0">
+                              <td className="py-2 pr-3 font-montserrat text-[12px] capitalize text-sett-navy font-medium">
+                                {formatRoomType(rt.roomType, t.addHotel)}
+                              </td>
+                              <td className="py-2 px-2 text-right font-montserrat text-[12px] text-sett-text-secondary tabular-nums">
+                                €{calc.buyingPrice.toFixed(2)}
+                              </td>
+                              <td className="py-2 px-2 text-right font-montserrat text-[12px] text-sett-text-secondary tabular-nums">
+                                €{calc.raw.toFixed(2)}
+                              </td>
+                              <td className="py-2 px-2 text-right font-montserrat text-[12px] text-sett-text-secondary tabular-nums">
+                                €{calc.ceil}
+                              </td>
+                              <td className="py-2 pl-2 text-right font-montserrat text-[12px] font-semibold text-sett-navy tabular-nums">
+                                €{calc.sellPrice}
+                                {psychTriggered && (
+                                  <div className="text-[10px] font-normal text-sett-green-dark leading-tight mt-0.5 whitespace-nowrap">
+                                    {t.addHotel.calcPsychNote
+                                      .replace('{from}', String(calc.ceil))
+                                      .replace('{delta}', String(Math.abs(calc.psychAdjustment)))
+                                      .replace('{to}', String(calc.sellPrice))}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Footnote — explains the psychology rule in plain
+                      English so staff know why some rows nudge down.
+                      Only shown when the panel is open (it's context
+                      for the trail table). */}
+                  <p className="font-montserrat text-[11px] text-sett-text-accent leading-snug mt-3 italic">
+                    {t.addHotel.calcPsychExplainer}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Legacy fallback banner — shows if ANY row didn't carry
+              sellCalculation. Doc §5.1 — surfaces the "refresh search"
+              nudge on the card even before the user opens the panel. */}
+          {hasLegacyRow && (
+            <div
+              className="mt-3 animate-sidebar-fade-up"
+              style={{ animationDelay: '360ms' }}
+            >
+              <p className="inline-flex items-center gap-1.5 font-montserrat text-[12px] text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2.5 py-1">
+                <AlertTriangle className="w-3 h-3" aria-hidden />
+                {t.addHotel.calcLegacyFallback}
+              </p>
+            </div>
+          )}
 
           {/* Notes — backend warning banner. Pattern-matched + localized
               against the i18n dictionary; falls back to the BE string if
@@ -3782,23 +4382,17 @@ function HotelResultCard({
             </div>
           )}
 
-          {/* ── Footer: Margin toggle (left, staff-only) + View Details (right) ──
-              Margin toggle hidden on INSUFFICIENT cards — they aren't
-              bookable, so margin isn't actionable per BE handover §3.4. */}
+          {/* ── Footer: View Details ──
+              MarginToggle removed across both surfaces (search results
+              here + Added Hotels on the request detail page). Both now
+              rely on the Show Calculation panel above for per-row
+              transparency; the request-detail panel additionally
+              carries the aggregate total-margin section that used to
+              live in MarginToggle. */}
           <div
-            className="flex items-start justify-between gap-3 pt-3 mt-1 border-t border-sett-border-light animate-sidebar-fade-up"
+            className="flex items-center justify-end gap-3 pt-3 mt-1 border-t border-sett-border-light animate-sidebar-fade-up"
             style={{ animationDelay: '420ms' }}
           >
-            <div className="flex-1 min-w-0">
-              <MarginToggle
-                sellPrice={hotel.sellingPricePerRoomPerNight}
-                netPrice={hotel.highestMidRangePrice}
-                roomsAllocated={hotel.roomsAllocated || 1}
-                nights={nights ?? 1}
-                currency={hotel.currency}
-                disabled={isInsufficient}
-              />
-            </div>
             <button
               type="button"
               onClick={onViewDetails}
@@ -3808,7 +4402,9 @@ function HotelResultCard({
               {t.addHotel.viewDetails}
             </button>
           </div>
-        </div>
+      {/* ↑ closes the full-width transaction band opened after the
+          identity row. Two closing divs remain: this one for the
+          transaction band, and the outer card container below. */}
       </div>
     </div>
   );
