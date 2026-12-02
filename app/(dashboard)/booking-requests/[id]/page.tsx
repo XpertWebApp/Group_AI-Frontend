@@ -300,6 +300,7 @@ export default function RequestDetailPage() {
   const [downloadingProposal, setDownloadingProposal] = useState(false);
   const [offerHistory, setOfferHistory] = useState<OfferHistoryEntry[]>([]);
   const [offerHistoryLoading, setOfferHistoryLoading] = useState(false);
+  const [holdLoading, setHoldLoading] = useState<string | null>(null);
 
   const [summaryCollapsed, setSummaryCollapsed] = useState(false);
 
@@ -458,6 +459,26 @@ export default function RequestDetailPage() {
       p ? { ...p, hotels: (p.hotels ?? []).map((h) => (h.id === hotelId ? updatedHotel : h)) } : null
     );
   }, []);
+
+  const handleToggleHold = useCallback(async (hotelId: string, currentValue: boolean) => {
+    if (!proposal) return;
+    if (holdLoading) {
+      toast('Hold update in progress — please wait', { icon: '⏳' });
+      return;
+    }
+    setHoldLoading(hotelId);
+    try {
+      const { hotel: updated } = await proposalsApi.setHoldOnSend(proposal.id, hotelId, !currentValue);
+      setProposal((p) =>
+        p ? { ...p, hotels: (p.hotels ?? []).map((h) => h.id === hotelId ? { ...h, holdOnSend: updated.holdOnSend } : h) } : null
+      );
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message;
+      toast.error(msg ?? 'Failed to update hold');
+    } finally {
+      setHoldLoading(null);
+    }
+  }, [proposal]);
 
   const handleToggleHotelIncluded = useCallback(async (hotelId: string, includedInTotal: boolean) => {
     if (!proposal) return;
@@ -1549,6 +1570,13 @@ export default function RequestDetailPage() {
                           offerCount={offerHistory.length}
                           isSelectedForBreakdown={selectedHotelsForBreakdown.has(hotel.id)}
                           onToggleBreakdownSelection={() => toggleHotelBreakdownSelection(hotel.id)}
+                          holdOnSend={!!hotel.holdOnSend}
+                          heldCount={(proposal?.hotels ?? []).filter((h) => h.holdOnSend).length}
+                          isProposalLocked={!!proposal?.lockedBy}
+                          isProposalSent={['sent', 'accepted', 'declined', 'cancelled', 'completed'].includes((proposal?.status ?? '').toLowerCase())}
+                          holdLoading={holdLoading !== null}
+                          holdSpinner={holdLoading === hotel.id}
+                          onToggleHold={() => handleToggleHold(hotel.id, !!hotel.holdOnSend)}
                         />
                       </div>
                     ))}
@@ -2517,6 +2545,13 @@ function HotelCard({
   offerCount,
   isSelectedForBreakdown,
   onToggleBreakdownSelection,
+  holdOnSend,
+  heldCount,
+  isProposalLocked,
+  isProposalSent,
+  holdLoading: isHoldLoading,
+  holdSpinner,
+  onToggleHold,
 }: {
   hotel: ProposalHotel;
   proposalId: string;
@@ -2527,6 +2562,13 @@ function HotelCard({
   offerCount: number;
   isSelectedForBreakdown: boolean;
   onToggleBreakdownSelection: () => void;
+  holdOnSend: boolean;
+  heldCount: number;
+  isProposalLocked: boolean;
+  isProposalSent: boolean;
+  holdLoading: boolean;
+  holdSpinner: boolean;
+  onToggleHold: () => void;
 }) {
   const { t } = useLanguage();
   const [localRooms, setLocalRooms] = useState<RoomData>(
@@ -2717,6 +2759,11 @@ function HotelCard({
               );
             })}
           </div>
+          {hotel.holdGroupId && (
+            <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/20 text-blue-200 ring-1 ring-inset ring-blue-500/30 whitespace-nowrap">
+              ● Held
+            </span>
+          )}
           {saving && (
             <span className="text-caption text-white/70 ml-1 animate-pulse shrink-0">
               {t.common.loading}
@@ -2780,6 +2827,41 @@ function HotelCard({
             </span>
           </label>
 
+          {/* Hold at send toggle */}
+          {(() => {
+            const canTick = !isProposalLocked && !isProposalSent && hotel.freeCancellation === true && (holdOnSend || heldCount < 2);
+            const disabledReason = isProposalSent
+              ? 'Offer already sent'
+              : isProposalLocked
+              ? 'Proposal is locked'
+              : hotel.freeCancellation === false
+              ? 'Non-refundable — cannot hold'
+              : !holdOnSend && heldCount >= 2
+              ? 'Max 2 hotels already marked for hold'
+              : null;
+            return (
+              <label
+                className={`inline-flex items-center gap-2 h-7 px-2 rounded-md select-none transition-colors ${
+                  canTick && !isHoldLoading
+                    ? 'cursor-pointer text-white/70 hover:text-white hover:bg-white/[0.06]'
+                    : 'cursor-not-allowed text-white/30'
+                }`}
+                title={disabledReason ?? (holdOnSend ? 'Remove hold at send' : 'Mark for hold at send (R3)')}
+              >
+                <input
+                  type="checkbox"
+                  checked={holdOnSend}
+                  disabled={!canTick || isHoldLoading}
+                  onChange={onToggleHold}
+                  className="w-3.5 h-3.5 accent-sett-primary rounded cursor-pointer disabled:cursor-not-allowed"
+                />
+                <span className="font-montserrat text-[12px] font-medium">
+                  {holdSpinner ? '...' : 'Hold'}
+                </span>
+              </label>
+            );
+          })()}
+
           {/* Remove — divider then icon button */}
           <span className="w-px h-5 bg-white/15 mx-0.5" aria-hidden />
           <button
@@ -2808,7 +2890,7 @@ function HotelCard({
               cleans up the post-table area so totals read uninterrupted.
               The bar can grow vertically when the override audit subline
               appears, hence min-h instead of fixed h. */}
-          {(locationLine || (hotel.freeCancellation && (hotel.effectiveCancelDeadline || hotel.cancelDeadline))) && (
+          {(locationLine || (hotel.freeCancellation && (hotel.effectiveCancelDeadline || hotel.cancelDeadline)) || (hotel.holdGroupId && hotel.optionEndsAt)) && (
             <div className="bg-[#F7F7F7] min-h-[33px] px-5 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
               {/* Left — address */}
               {locationLine ? (
@@ -2820,63 +2902,72 @@ function HotelCard({
                 </div>
               ) : <span />}
 
-              {/* Right — free-cancellation chip + audit subline when override active */}
-              {hotel.freeCancellation && (hotel.effectiveCancelDeadline || hotel.cancelDeadline) && (
-                <div className="flex flex-col items-end shrink-0">
-                  {/* Chip — soft green tint pill, pencil sits inside the
-                      chip so its hit area reads as 'edit this thing'. */}
-                  <div
-                    className="inline-flex items-center gap-1.5 rounded-full pl-2.5 pr-1 py-0.5 border"
-                    style={{
-                      background: 'rgba(170,199,55,0.10)',
-                      borderColor: 'rgba(170,199,55,0.55)',
-                    }}
-                  >
-                    <span className="font-montserrat text-[12px] font-semibold leading-none text-sett-green-dark whitespace-nowrap">
-                      {t.offer.freeCancellation}{' '}
-                      {new Date(
-                        hotel.effectiveCancelDeadline ?? hotel.cancelDeadline!,
-                      ).toLocaleDateString('en-GB', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                      })}
+              {/* Right — free-cancellation chip + audit subline + option expiry */}
+              {(hotel.freeCancellation && (hotel.effectiveCancelDeadline || hotel.cancelDeadline) || (hotel.holdGroupId && hotel.optionEndsAt)) && (
+                <div className="flex flex-col items-end shrink-0 gap-1">
+                  {/* Option expiry chip — shown after offer is sent with hold */}
+                  {hotel.holdGroupId && hotel.optionEndsAt && (
+                    <span
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap"
+                      style={{ background: 'rgba(59,130,246,0.10)', border: '1px solid rgba(59,130,246,0.40)', color: '#1d4ed8' }}
+                    >
+                      ● Option expires {new Date(hotel.optionEndsAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
                     </span>
-                    {['draft'].includes(proposalStatus.toLowerCase()) && hotel.cancelDeadline && (
-                      <button
-                        type="button"
-                        onClick={() => setCancelEditOpen(true)}
-                        className="inline-flex items-center justify-center w-5 h-5 rounded-full text-sett-green-dark hover:bg-sett-primary hover:text-sett-navy transition-colors"
-                        title={t.cancellationOverride.editTitle}
-                        aria-label={t.cancellationOverride.editTitle}
+                  )}
+                  {/* Free-cancellation chip + pencil edit */}
+                  {hotel.freeCancellation && (hotel.effectiveCancelDeadline || hotel.cancelDeadline) && (
+                    <>
+                      <div
+                        className="inline-flex items-center gap-1.5 rounded-full pl-2.5 pr-1 py-0.5 border"
+                        style={{
+                          background: 'rgba(170,199,55,0.10)',
+                          borderColor: 'rgba(170,199,55,0.55)',
+                        }}
                       >
-                        <Pencil className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                  {/* Audit subline — appears only when override is set.
-                      Right-aligned to track the chip above it. Same content
-                      as the prior post-table audit line; reading order
-                      unchanged so screen readers stay coherent. */}
-                  {hotel.cancelDeadlineOverride && hotel.cancelDeadline && (
-                    <p className="text-[10px] text-sett-text-accent mt-0.5 whitespace-nowrap">
-                      {t.cancellationOverride.supplierLabel}{' '}
-                      {new Date(hotel.cancelDeadline).toLocaleDateString('en-GB', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                      })}
-                      {hotel.cancelDeadlineOverriddenAt && (
-                        <>
-                          {' · '}
-                          {t.cancellationOverride.overrideActiveSince}{' '}
-                          {new Date(hotel.cancelDeadlineOverriddenAt).toLocaleDateString('en-GB', {
+                        <span className="font-montserrat text-[12px] font-semibold leading-none text-sett-green-dark whitespace-nowrap">
+                          {t.offer.freeCancellation}{' '}
+                          {new Date(
+                            hotel.effectiveCancelDeadline ?? hotel.cancelDeadline!,
+                          ).toLocaleDateString('en-GB', {
                             day: '2-digit',
                             month: 'short',
+                            year: 'numeric',
                           })}
-                        </>
+                        </span>
+                        {['draft'].includes(proposalStatus.toLowerCase()) && hotel.cancelDeadline && (
+                          <button
+                            type="button"
+                            onClick={() => setCancelEditOpen(true)}
+                            className="inline-flex items-center justify-center w-5 h-5 rounded-full text-sett-green-dark hover:bg-sett-primary hover:text-sett-navy transition-colors"
+                            title={t.cancellationOverride.editTitle}
+                            aria-label={t.cancellationOverride.editTitle}
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                      {/* Audit subline — appears only when override is set */}
+                      {hotel.cancelDeadlineOverride && hotel.cancelDeadline && (
+                        <p className="text-[10px] text-sett-text-accent mt-0.5 whitespace-nowrap">
+                          {t.cancellationOverride.supplierLabel}{' '}
+                          {new Date(hotel.cancelDeadline).toLocaleDateString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                          {hotel.cancelDeadlineOverriddenAt && (
+                            <>
+                              {' · '}
+                              {t.cancellationOverride.overrideActiveSince}{' '}
+                              {new Date(hotel.cancelDeadlineOverriddenAt).toLocaleDateString('en-GB', {
+                                day: '2-digit',
+                                month: 'short',
+                              })}
+                            </>
+                          )}
+                        </p>
                       )}
-                    </p>
+                    </>
                   )}
                 </div>
               )}
