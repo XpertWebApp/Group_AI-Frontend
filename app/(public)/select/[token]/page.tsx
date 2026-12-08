@@ -92,8 +92,25 @@ export default function SelectionPage() {
         acceptTerms: accepted[hotelCode] ?? false,
       });
       setDone(hotelCode);
-      const r = await axios.get<{ success: boolean; data: SelectionState }>(`${API_BASE}/select/${token}`);
-      setState(r.data.data);
+      // Optimistically show confirmation immediately — don't block on the GET.
+      setState(prev => {
+        if (!prev) return prev;
+        const hotel = prev.options.find(h => h.hotelCode === hotelCode);
+        return {
+          ...prev,
+          selected: {
+            hotelCode,
+            hotelName: hotel?.hotelName ?? null,
+            selectedAt: new Date().toISOString(),
+            nonRefundable: hotel?.nonRefundable ?? false,
+          },
+        };
+      });
+      // Refresh in background so priceHeldUntil and hold status are up to date.
+      axios
+        .get<{ success: boolean; data: SelectionState }>(`${API_BASE}/select/${token}`)
+        .then(r => setState(r.data.data))
+        .catch(() => {/* silent — optimistic state already shows confirmation */});
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: { message?: string } } } })
         ?.response?.data?.error?.message;
