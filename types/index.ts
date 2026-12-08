@@ -234,6 +234,8 @@ export interface ProposalHotel {
   /** ISO timestamp when the option period expires. Non-null only when
    *  `holdGroupId` is set and the group is still on option_hold. */
   optionEndsAt?: string | null;
+  /** Status of the linked BookingGroup: 'held' | 'selected' | 'released' | 'failed' | 'cancelled'. */
+  holdGroupStatus?: string | null;
   /** PDF-card enrichment shipped by BE proposal endpoint
    *  (`proposals/:id` response, post-2026-06 deploy). All three fields
    *  are optional so the FE preview renders correctly before / after the

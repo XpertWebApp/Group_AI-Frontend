@@ -302,10 +302,16 @@ export default function ProposalPage() {
                     <tr key={h.id} className="border-b border-sett-border last:border-0">
                       <td className="px-4 py-3 text-body">
                         {h.hotelName ?? h.hotelCode}
-                        {h.holdGroupId && (
+                        {h.holdGroupId && h.holdGroupStatus === 'released' && (
+                          <span className="ml-2 text-xs font-medium text-gray-400">● Released</span>
+                        )}
+                        {h.holdGroupId && h.holdGroupStatus === 'selected' && (
+                          <span className="ml-2 text-xs font-medium text-sett-primary">● Selected</span>
+                        )}
+                        {h.holdGroupId && (h.holdGroupStatus === 'held' || !h.holdGroupStatus) && (
                           <span className="ml-2 text-xs font-medium text-sett-primary">● Held</span>
                         )}
-                        {h.holdGroupId && h.optionEndsAt && (
+                        {h.holdGroupId && h.optionEndsAt && h.holdGroupStatus !== 'released' && (
                           <span className="block text-xs text-sett-text-secondary mt-0.5">
                             Option expires {new Date(h.optionEndsAt).toLocaleString()}
                           </span>
