@@ -8,6 +8,7 @@ import { useLanguage } from '@/lib/i18n/LanguageContext';
 import { proposalsApi } from '@/lib/api/proposals';
 import { isOdooContactRequiredError } from '@/lib/utils/odooGate';
 import { isPaymentDeadlineRequiredError } from '@/lib/utils/paymentDeadlineGate';
+import { isOdooUnreachableError } from '@/lib/utils/odooReachability';
 
 /**
  * Side-by-side Send Offer modal — bilingual preview + send.
@@ -309,6 +310,12 @@ export function SendOfferDualPreviewModal({
           // here, but the modal can race a stale proposal payload.
           const msg = (err.response?.data as { message?: string })?.message
             ?? t.paymentDeadline.sendBlockedToast;
+          setSendError(msg);
+        } else if (isOdooUnreachableError(err)) {
+          // Odoo is temporarily down — make clear this is not a data error
+          // and the staff member should simply retry in a few minutes.
+          const msg = (err.response?.data as { message?: string })?.message
+            ?? 'Odoo is currently unreachable. Please try again in a few minutes. No holds were placed.';
           setSendError(msg);
         } else {
           const msg =
