@@ -17,6 +17,7 @@ interface HotelOption {
   nonRefundable: boolean;
   isHeld: boolean;
   optionEndsAt: string | null;
+  isBooked?: boolean;
   cancellationDeadline: string | null;
   cancellationPolicy: string;
   requiresExplicitAcceptance: boolean;
@@ -32,15 +33,125 @@ interface SelectionState {
     nonRefundable: boolean;
   } | null;
   priceHeldUntil: string | null;
+  /** Language the offer was sent in. The page follows it (SoW 8.6). */
+  language?: 'en' | 'de';
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
 
-function formatDate(iso: string | null): string {
+type Lang = 'en' | 'de';
+
+// One source for every text on this page, in the two offer languages
+// (SoW 8.6: "The selection page is in English and German, like the offer").
+// Both the options list and the "Selection confirmed" screen read from here,
+// so they always say the same thing. noOptionTitle + noOptionBody is the R4
+// note from the signed Scope of Work, word for word in English.
+const TEXT = {
+  en: {
+    loading: 'Loading your offer…',
+    linkUnavailable: 'Link unavailable',
+    linkInvalid: 'This selection link is not valid or has already been used.',
+    linkNoLongerValid: 'This link is no longer valid.',
+    alreadySelected: 'A selection has already been recorded for this offer.',
+    genericError: 'Something went wrong. Please try again or contact your travel consultant.',
+    confirmedTitle: 'Selection confirmed!',
+    confirmedSub: 'Your choice has been recorded.',
+    selectedOn: 'Selected on',
+    nextSteps: 'Your travel consultant will be in touch with next steps shortly.',
+    groupTravel: 'Group Travel',
+    chooseHotel: 'Choose your hotel',
+    introBefore: 'Your travel consultant prepared',
+    optionOne: 'option',
+    optionMany: 'options',
+    introAfter: 'for your group. Select one to confirm your preference.',
+    nonRefundable: 'Non-refundable',
+    freeCancellation: 'Free cancellation',
+    totalPrice: 'Total price',
+    priceFixed: 'Price fixed',
+    priceFixedUntil: 'Price fixed until',
+    until: 'Until',
+    heldOnOption: 'Held on option',
+    noOptionTitle: 'No option possible',
+    noOptionBody: 'The price can change at any time until booked.',
+    freeCancellationUntil: 'Free cancellation until',
+    nonRefundablePolicy: 'Non-refundable. This booking cannot be cancelled or amended without charge.',
+    deadlineTbc: 'Free cancellation, deadline to be confirmed.',
+    acceptBefore: 'I understand this booking is',
+    acceptStrong: 'non-refundable',
+    acceptAfter: 'and cannot be cancelled or amended without charge.',
+    confirming: 'Confirming…',
+    selected: 'Selected',
+    acceptToContinue: 'Accept the terms above to continue',
+    selectHotel: 'Select this hotel',
+    questions: 'Questions? Contact your S·E·T·T travel consultant directly.',
+  },
+  de: {
+    loading: 'Ihr Angebot wird geladen…',
+    linkUnavailable: 'Link nicht verfügbar',
+    linkInvalid: 'Dieser Auswahl-Link ist ungültig oder wurde bereits verwendet.',
+    linkNoLongerValid: 'Dieser Link ist nicht mehr gültig.',
+    alreadySelected: 'Für dieses Angebot wurde bereits eine Auswahl getroffen.',
+    genericError: 'Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut oder wenden Sie sich an Ihre Reiseberatung.',
+    confirmedTitle: 'Auswahl bestätigt!',
+    confirmedSub: 'Ihre Auswahl wurde gespeichert.',
+    selectedOn: 'Ausgewählt am',
+    nextSteps: 'Ihre Reiseberatung meldet sich in Kürze mit den nächsten Schritten.',
+    groupTravel: 'Gruppenreisen',
+    chooseHotel: 'Wählen Sie Ihr Hotel',
+    introBefore: 'Ihre Reiseberatung hat',
+    optionOne: 'Option',
+    optionMany: 'Optionen',
+    introAfter: 'für Ihre Gruppe vorbereitet. Bitte wählen Sie eine aus, um Ihre Wahl zu bestätigen.',
+    nonRefundable: 'Nicht erstattbar',
+    freeCancellation: 'Kostenfreie Stornierung',
+    totalPrice: 'Gesamtpreis',
+    priceFixed: 'Preis fest',
+    priceFixedUntil: 'Preis fest bis',
+    until: 'Bis',
+    heldOnOption: 'Auf Option gehalten',
+    noOptionTitle: 'Keine Option möglich',
+    noOptionBody: 'Der Preis kann sich bis zur Buchung jederzeit ändern.',
+    freeCancellationUntil: 'Kostenfreie Stornierung bis',
+    nonRefundablePolicy: 'Nicht erstattbar. Diese Buchung kann nicht kostenfrei storniert oder geändert werden.',
+    deadlineTbc: 'Kostenfreie Stornierung, Frist wird noch bestätigt.',
+    acceptBefore: 'Mir ist bewusst, dass diese Buchung',
+    acceptStrong: 'nicht erstattbar',
+    acceptAfter: 'ist und nicht kostenfrei storniert oder geändert werden kann.',
+    confirming: 'Wird bestätigt…',
+    selected: 'Ausgewählt',
+    acceptToContinue: 'Bitte bestätigen Sie die obigen Bedingungen',
+    selectHotel: 'Dieses Hotel wählen',
+    questions: 'Fragen? Wenden Sie sich direkt an Ihre S·E·T·T Reiseberatung.',
+  },
+} as const;
+
+/** Before the offer has loaded, follow the browser; afterwards, the offer. */
+function browserLang(): Lang {
+  if (typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('de')) return 'de';
+  return 'en';
+}
+
+// Dates are shown in UTC, the time zone WBE gives deadlines in, so every
+// customer sees the same date as the supplier's own cancellation text
+// (before, a browser in India showed 11 April for a 10 April 20:00 UTC
+// deadline).
+function formatDate(iso: string | null, lang: Lang): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  return new Date(iso).toLocaleDateString(lang === 'de' ? 'de-DE' : 'en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function formatPrice(amount: number, lang: Lang): string {
+  return amount.toLocaleString(lang === 'de' ? 'de-DE' : 'en-GB', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 }
 
 function StarRow({ count }: { count: number | null }) {
@@ -73,13 +184,15 @@ export default function SelectionPage() {
   const [selecting, setSelecting] = useState<string | null>(null);
   const [accepted, setAccepted] = useState<Record<string, boolean>>({});
   const [done, setDone] = useState<string | null>(null);
+  const lang: Lang = state?.language ?? browserLang();
+  const t = TEXT[lang];
 
   useEffect(() => {
     if (!token) return;
     axios
       .get<{ success: boolean; data: SelectionState }>(`${API_BASE}/select/${token}`)
       .then((r) => setState(r.data.data))
-      .catch(() => setError('This selection link is not valid or has already been used.'))
+      .catch(() => setError('LINK_INVALID'))
       .finally(() => setLoading(false));
   }, [token]);
 
@@ -112,13 +225,12 @@ export default function SelectionPage() {
         .then(r => setState(r.data.data))
         .catch(() => {/* silent — optimistic state already shows confirmation */});
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { error?: { message?: string } } } })
-        ?.response?.data?.error?.message;
-      if (msg === 'ALREADY_SELECTED') {
-        setError('A selection has already been recorded for this offer.');
-      } else {
-        setError(msg ?? 'Something went wrong. Please try again or contact your travel consultant.');
-      }
+      // The API sends the code either as `error: "CODE"` or `error: { code }`.
+      // Only known codes are shown; backend text is English and never shown raw.
+      const data = (err as { response?: { data?: { error?: string | { code?: string } } } })
+        ?.response?.data;
+      const code = typeof data?.error === 'string' ? data.error : data?.error?.code;
+      setError(code === 'ALREADY_SELECTED' ? 'ALREADY_SELECTED' : 'GENERIC');
     } finally {
       setSelecting(null);
     }
@@ -133,7 +245,7 @@ export default function SelectionPage() {
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-white shadow-lg mb-5">
             <div className="w-7 h-7 border-[3px] border-[#AAC737] border-t-transparent rounded-full animate-spin" />
           </div>
-          <p className="text-sm text-gray-400 font-medium tracking-wide">Loading your offer…</p>
+          <p className="text-sm text-gray-400 font-medium tracking-wide">{t.loading}</p>
         </div>
       </div>
     );
@@ -152,11 +264,17 @@ export default function SelectionPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M5.07 19h13.86c1.54 0 2.5-1.667 1.73-3L13.73 4c-.77-1.333-2.69-1.333-3.46 0L3.34 16c-.77 1.333.19 3 1.73 3z" />
                 </svg>
               </div>
-              <h1 className="text-white font-bold text-lg">Link unavailable</h1>
+              <h1 className="text-white font-bold text-lg">{t.linkUnavailable}</h1>
             </div>
             <div className="px-8 py-7 text-center">
               <p className="text-sm text-gray-500 leading-relaxed">
-                {error ?? 'This link is no longer valid.'}
+                {error === 'LINK_INVALID'
+                  ? t.linkInvalid
+                  : error === 'ALREADY_SELECTED'
+                    ? t.alreadySelected
+                    : error === 'GENERIC'
+                      ? t.genericError
+                      : error ?? t.linkNoLongerValid}
               </p>
             </div>
           </div>
@@ -170,6 +288,10 @@ export default function SelectionPage() {
 
   if (state.selected) {
     const sel = state.selected;
+    // The price of a held hotel is fixed until its option ends (R3, R5).
+    // A hotel without a hold has no fixed price (R4).
+    const selectedOption = state.options.find(o => o.hotelCode === sel.hotelCode);
+    const heldUntil = selectedOption?.isHeld ? selectedOption.optionEndsAt : null;
     return (
       <div className="min-h-screen bg-gradient-to-br from-[#f7f9ee] to-[#edf2df] flex items-center justify-center px-5">
         <div className="max-w-sm w-full text-center">
@@ -180,24 +302,30 @@ export default function SelectionPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
               </div>
-              <h1 className="text-white text-xl font-bold">Selection confirmed!</h1>
-              <p className="text-white/80 text-sm mt-1">Your choice has been recorded.</p>
+              <h1 className="text-white text-xl font-bold">{t.confirmedTitle}</h1>
+              <p className="text-white/80 text-sm mt-1">{t.confirmedSub}</p>
             </div>
             <div className="px-8 py-7">
               <p className="font-bold text-gray-900 text-base">{sel.hotelName ?? sel.hotelCode}</p>
               <p className="text-xs text-gray-400 mt-1 mb-5">
-                Selected on {formatDate(sel.selectedAt)}
+                {t.selectedOn} {formatDate(sel.selectedAt, lang)}
               </p>
-              {state.priceHeldUntil && (
+              {selectedOption?.isBooked ? null : heldUntil ? (
                 <div className="rounded-xl bg-[#f7f9ee] border border-[#AAC737]/30 px-4 py-3 mb-5">
                   <p className="text-sm text-[#5a6e1a] font-medium">
-                    Price held until{' '}
-                    <span className="font-bold">{formatDate(state.priceHeldUntil)}</span>
+                    {t.priceFixedUntil}{' '}
+                    <span className="font-bold">{formatDate(heldUntil, lang)}</span>
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 mb-5">
+                  <p className="text-sm text-amber-700 font-medium">
+                    {t.noOptionTitle}. {t.noOptionBody}
                   </p>
                 </div>
               )}
               <p className="text-xs text-gray-400 leading-relaxed">
-                Your travel consultant will be in touch with next steps shortly.
+                {t.nextSteps}
               </p>
             </div>
           </div>
@@ -217,7 +345,7 @@ export default function SelectionPage() {
         <div className="max-w-2xl mx-auto px-5 h-14 flex items-center justify-between">
           <span className="text-base font-black tracking-widest text-[#AAC737]">S·E·T·T</span>
           <span className="text-[11px] font-semibold text-gray-400 bg-gray-100 px-3 py-1 rounded-full tracking-wide uppercase">
-            Group Travel
+            {t.groupTravel}
           </span>
         </div>
       </div>
@@ -227,14 +355,14 @@ export default function SelectionPage() {
         {/* Intro */}
         <div className="text-center pt-2 pb-3">
           <h1 className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight mb-2">
-            Choose your hotel
+            {t.chooseHotel}
           </h1>
           <p className="text-sm text-gray-500 max-w-sm mx-auto leading-relaxed">
-            Your travel consultant prepared{' '}
+            {t.introBefore}{' '}
             <span className="font-semibold text-gray-700">
-              {state.options.length} option{state.options.length !== 1 ? 's' : ''}
+              {state.options.length} {state.options.length === 1 ? t.optionOne : t.optionMany}
             </span>{' '}
-            for your group. Select one to confirm your preference.
+            {t.introAfter}
           </p>
         </div>
 
@@ -279,14 +407,14 @@ export default function SelectionPage() {
                           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M5.07 19h13.86c1.54 0 2.5-1.667 1.73-3L13.73 4c-.77-1.333-2.69-1.333-3.46 0L3.34 16c-.77 1.333.19 3 1.73 3z" />
                           </svg>
-                          Non-refundable
+                          {t.nonRefundable}
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold bg-green-50 text-green-700 border border-green-200 px-2.5 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">
                           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                           </svg>
-                          Free cancellation
+                          {t.freeCancellation}
                         </span>
                       )}
                     </div>
@@ -316,14 +444,11 @@ export default function SelectionPage() {
                   {/* Price tile */}
                   <div className="col-span-1 bg-gray-50 rounded-xl px-4 py-3">
                     <p className="text-[11px] text-gray-400 font-medium uppercase tracking-wide mb-0.5">
-                      Total price
+                      {t.totalPrice}
                     </p>
                     <p className="text-xl font-black text-gray-900 leading-none">
                       {hotel.currency}{' '}
-                      {hotel.totalPrice.toLocaleString('en-GB', {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
+                      {formatPrice(hotel.totalPrice, lang)}
                     </p>
                   </div>
 
@@ -335,13 +460,13 @@ export default function SelectionPage() {
                           <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
                         </svg>
                         <p className="text-[11px] font-semibold text-[#4d6218] uppercase tracking-wide">
-                          Price fixed
+                          {t.priceFixed}
                         </p>
                       </div>
                       <p className="text-xs text-gray-500">
                         {hotel.optionEndsAt
-                          ? `Until ${formatDate(hotel.optionEndsAt)}`
-                          : 'Held on option'}
+                          ? `${t.until} ${formatDate(hotel.optionEndsAt, lang)}`
+                          : t.heldOnOption}
                       </p>
                     </div>
                   ) : (
@@ -351,16 +476,19 @@ export default function SelectionPage() {
                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                         <p className="text-[11px] font-semibold text-amber-700 uppercase tracking-wide">
-                          Live price
+                          {t.noOptionTitle}
                         </p>
                       </div>
-                      <p className="text-xs text-amber-600">May change until booked</p>
+                      <p className="text-xs text-amber-600">{t.noOptionBody}</p>
                     </div>
                   )}
                 </div>
 
                 {/* Row 3: Cancellation deadline + policy */}
-                {(hotel.cancellationDeadline || hotel.cancellationPolicy) && (
+                {/* The deadline row already shows the date; the policy line is
+                    only needed for non-refundable rates or an unknown deadline,
+                    so the card never shows the same deadline twice. */}
+                {(hotel.cancellationDeadline || isNonRefundable) && (
                   <div className="border-t border-gray-100 pt-3 space-y-1.5">
                     {hotel.cancellationDeadline && !isNonRefundable && (
                       <div className="flex items-center gap-2">
@@ -368,16 +496,16 @@ export default function SelectionPage() {
                           <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
                         </svg>
                         <p className="text-xs text-gray-600">
-                          Free cancellation until{' '}
+                          {t.freeCancellationUntil}{' '}
                           <span className="font-semibold text-gray-800">
-                            {formatDate(hotel.cancellationDeadline)}
+                            {formatDate(hotel.cancellationDeadline, lang)}
                           </span>
                         </p>
                       </div>
                     )}
-                    {hotel.cancellationPolicy && (
+                    {(isNonRefundable || !hotel.cancellationDeadline) && (
                       <p className="text-xs text-gray-400 leading-relaxed">
-                        {hotel.cancellationPolicy}
+                        {isNonRefundable ? t.nonRefundablePolicy : t.deadlineTbc}
                       </p>
                     )}
                   </div>
@@ -411,9 +539,8 @@ export default function SelectionPage() {
                       </div>
                     </div>
                     <span className="text-xs text-orange-800 leading-relaxed">
-                      I understand this booking is{' '}
-                      <strong>non-refundable</strong> and cannot be cancelled or
-                      amended without charge.
+                      {t.acceptBefore}{' '}
+                      <strong>{t.acceptStrong}</strong> {t.acceptAfter}
                     </span>
                   </label>
                 )}
@@ -438,19 +565,19 @@ export default function SelectionPage() {
                   {isSelecting ? (
                     <>
                       <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      Confirming…
+                      {t.confirming}
                     </>
                   ) : done === hotel.hotelCode ? (
                     <>
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                       </svg>
-                      Selected
+                      {t.selected}
                     </>
                   ) : needsAcceptance && !hasAccepted ? (
-                    'Accept the terms above to continue'
+                    t.acceptToContinue
                   ) : (
-                    'Select this hotel'
+                    t.selectHotel
                   )}
                 </button>
 
@@ -462,7 +589,7 @@ export default function SelectionPage() {
         {/* Footer */}
         <div className="text-center pt-4 pb-10 space-y-2">
           <p className="text-xs text-gray-400">
-            Questions? Contact your S·E·T·T travel consultant directly.
+            {t.questions}
           </p>
           <p className="text-xs font-black tracking-widest text-[#AAC737]/50 mt-1">S·E·T·T</p>
         </div>

@@ -2911,7 +2911,7 @@ function HotelCard({
                       className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap"
                       style={{ background: 'rgba(59,130,246,0.10)', border: '1px solid rgba(59,130,246,0.40)', color: '#1d4ed8' }}
                     >
-                      ● Option expires {new Date(hotel.optionEndsAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                      ● Option expires {new Date(hotel.optionEndsAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })}
                     </span>
                   )}
                   {/* Free-cancellation chip + pencil edit */}
@@ -2932,6 +2932,10 @@ function HotelCard({
                             day: '2-digit',
                             month: 'short',
                             year: 'numeric',
+                            // UTC, like the customer selection page and the
+                            // PDF, so staff and customer see the same date in
+                            // every time zone (WBE deadlines are in UTC).
+                            timeZone: 'UTC',
                           })}
                         </span>
                         {['draft'].includes(proposalStatus.toLowerCase()) && hotel.cancelDeadline && (
@@ -2954,6 +2958,7 @@ function HotelCard({
                             day: '2-digit',
                             month: 'short',
                             year: 'numeric',
+                            timeZone: 'UTC',
                           })}
                           {hotel.cancelDeadlineOverriddenAt && (
                             <>

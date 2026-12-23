@@ -2,6 +2,13 @@
 const nextConfig = {
   distDir: '.next_build',
   reactStrictMode: true,
+  experimental: {
+    // Sending an offer places supplier holds and can take longer than the
+    // 30 s default of the /api/v1 rewrite proxy. On timeout the proxy answers
+    // 500 while the backend still finishes, so staff see an error for an
+    // offer that was sent.
+    proxyTimeout: 120_000,
+  },
   images: {
     remotePatterns: [
       {

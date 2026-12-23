@@ -88,12 +88,35 @@ export default function ProposalPage() {
     if (!proposal) return { hotelSubtotal: 0, serviceSubtotal: 0, totalBuy: 0, totalSell: 0 };
     const hotels = proposal.hotels ?? [];
     const services = proposal.services ?? [];
+    // A hotel's totalPrice is the CUSTOMER price (markup already in it).
+    // The supplier net is per room type in `rooms` as { net, qty, nights }.
+    // Same rule as the backend (proposal.repository.ts → hotelBuySell).
     const hotelSubtotal = hotels.reduce((s, h) => s + Number(h.totalPrice ?? 0), 0);
+    const hotelBuy = hotels.reduce((s, h) => {
+      const total = Number(h.totalPrice ?? 0);
+      const rooms = (h as { rooms?: unknown }).rooms;
+      if (rooms && typeof rooms === 'object' && !Array.isArray(rooms)) {
+        let net = 0;
+        let complete = true;
+        let any = false;
+        for (const v of Object.values(rooms as Record<string, { net?: unknown; qty?: unknown; nights?: unknown }>)) {
+          const qty = Number(v?.qty);
+          if (!Number.isFinite(qty) || qty <= 0) continue;
+          const n = Number(v?.net);
+          const nights = Number(v?.nights);
+          if (!Number.isFinite(n) || !(nights > 0)) { complete = false; break; }
+          any = true;
+          net += n * qty * nights;
+        }
+        if (complete && any) return s + net;
+      }
+      return s + total / (1 + (markupPercent || 0) / 100);
+    }, 0);
     const serviceSubtotal = services.reduce(
       (s, sv) => s + (Number(sv.sellPrice ?? 0) * (sv.quantity ?? 1)),
       0
     );
-    const totalBuy = hotelSubtotal + services.reduce((s, sv) => s + (Number(sv.buyPrice ?? 0) * (sv.quantity ?? 1)), 0);
+    const totalBuy = hotelBuy + services.reduce((s, sv) => s + (Number(sv.buyPrice ?? 0) * (sv.quantity ?? 1)), 0);
     const totalSell = hotelSubtotal + serviceSubtotal;
     const withMarkup = totalBuy * (1 + markupPercent / 100);
     return {

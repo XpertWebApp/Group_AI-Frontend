@@ -17,7 +17,7 @@ import { settingsApi } from '@/lib/api/settings';
  * cause a visual flicker from 18 → real value on every consumer.
  */
 
-const FALLBACK_MARKUP = 18;
+const FALLBACK_MARKUP = 15; // SoW v1.4 R2: default markup 15%
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes — admin edits propagate at this rate
 
 let cachedMarkup: number | null = null;
